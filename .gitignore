@@ -1,7 +1,9 @@
 .tools/
 vcpkg_installed/
 *.avi
-
-build/
 NDI 6 SDK/
-lagarith/
+build/*
+!build/Release/
+build/Release/*
+!build/Release/NDI-Recorder/
+build/Release/NDI-Recorder/settings.ini
