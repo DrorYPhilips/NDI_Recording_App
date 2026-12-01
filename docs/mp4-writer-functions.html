@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>8.4.3.4 MP4 Writer</title>
+  <style>
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 11pt;
+      margin: 2em;
+      color: #000;
+    }
+    h2 {
+      font-size: 13pt;
+      font-weight: normal;
+      margin-bottom: 0.5em;
+    }
+    caption {
+      text-align: left;
+      font-weight: bold;
+      padding: 0.4em 0;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      max-width: 900px;
+    }
+    th, td {
+      border: 1px solid #000;
+      padding: 0.5em 0.7em;
+      vertical-align: top;
+      text-align: left;
+    }
+    th {
+      font-weight: bold;
+      background: #f2f2f2;
+    }
+    td.functions {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 10pt;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <h2>8.4.3.4&nbsp;&nbsp;MP4 Writer</h2>
+  <table>
+    <caption>Table 11: Media Foundation Functions Used for MP4 Files</caption>
+    <thead>
+      <tr>
+        <th>Function</th>
+        <th>Notes</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="functions">MFStartup, MFShutdown</td>
+        <td>Starts / stops Media Foundation.</td>
+      </tr>
+      <tr>
+        <td class="functions">MFCreateAttributes, MFCreateSinkWriterFromURL</td>
+        <td>Creates the MP4 file writer. For HEVC, hardware transforms are enabled through <code>MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS</code>.</td>
+      </tr>
+      <tr>
+        <td class="functions">MFCreateMediaType, MFSetAttributeSize, MFSetAttributeRatio, IMFSinkWriter::SetInputMediaType</td>
+        <td>Output type H.264 or HEVC with frame size, frame rate, progressive scan, pixel aspect ratio 1:1 and average bitrate (Auto by default, or 1-1000 Mbps). Input type RGB32.</td>
+      </tr>
+      <tr>
+        <td class="functions">IMFSinkWriter::GetServiceForStream, ICodecAPI::SetValue</td>
+        <td>Applies the rate control mode when a bitrate is set. Constant bitrate by default, or peak-constrained VBR with a maximum of twice the bitrate when Variable is selected.</td>
+      </tr>
+      <tr>
+        <td class="functions">MFCreateMemoryBuffer, MFCreateSample, IMFSample::AddBuffer, IMFSample::SetSampleTime, IMFSample::SetSampleDuration, IMFSinkWriter::WriteSample</td>
+        <td>Writes each frame with its timestamp and duration, in 100-ns units.</td>
+      </tr>
+      <tr>
+        <td class="functions">IMFSinkWriter::Finalize</td>
+        <td>Completes the MP4 file. Also called on error paths before shutdown.</td>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>

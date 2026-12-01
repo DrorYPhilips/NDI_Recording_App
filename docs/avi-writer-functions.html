@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>8.4.3.4 AVI Writer</title>
+  <style>
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 11pt;
+      margin: 2em;
+      color: #000;
+    }
+    h2 {
+      font-size: 13pt;
+      font-weight: normal;
+      margin-bottom: 0.5em;
+    }
+    caption {
+      text-align: left;
+      font-weight: bold;
+      padding: 0.4em 0;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      max-width: 900px;
+    }
+    th, td {
+      border: 1px solid #000;
+      padding: 0.5em 0.7em;
+      vertical-align: top;
+      text-align: left;
+    }
+    th {
+      font-weight: bold;
+      background: #f2f2f2;
+    }
+    td.functions {
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 10pt;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <h2>8.4.3.4&nbsp;&nbsp;AVI Writer</h2>
+  <table>
+    <caption>Table 10: Windows Multimedia (VFW) Functions Used for AVI Files</caption>
+    <thead>
+      <tr>
+        <th>Function</th>
+        <th>Notes</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="functions">AVIFileInit, AVIFileExit</td>
+        <td>Initialises / releases the AVIFile library.</td>
+      </tr>
+      <tr>
+        <td class="functions">AVIFileOpen, AVIFileCreateStream, AVIStreamSetFormat</td>
+        <td>Creates the file and an uncompressed video stream (32-bit BI_RGB, or 8-bit grayscale for the grayscale format).</td>
+      </tr>
+      <tr>
+        <td class="functions">ICOpen, ICConfigure, ICGetState, ICGetStateSize, ICSetState, ICClose, AVIMakeCompressedStream</td>
+        <td>Lagarith (FourCC 'LAGS') only. Opens the codec to check it is installed, shows its settings dialog, saves and restores its settings, and wraps the stream in a compressed stream.</td>
+      </tr>
+      <tr>
+        <td class="functions">AVIStreamWrite</td>
+        <td>Writes one frame (bottom-up DIB rows).</td>
+      </tr>
+      <tr>
+        <td class="functions">AVIStreamRelease, AVIFileRelease</td>
+        <td>Finalises the file. Releases the compressed stream, the stream, and then the file.</td>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>

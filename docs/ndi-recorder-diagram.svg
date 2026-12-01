@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="520" viewBox="0 0 940 520" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1F6FA8"/>
+    </marker>
+  </defs>
+
+  <rect width="940" height="520" fill="#FFFFFF"/>
+  <text x="470" y="22" text-anchor="middle" font-size="15" font-weight="bold" fill="#000">NDI-Recorder - System General Diagram</text>
+
+  <!-- Imaging system -->
+  <rect x="20" y="190" width="160" height="140" rx="6" fill="#F2F2F2" stroke="#595959" stroke-width="1.5"/>
+  <text x="100" y="228" text-anchor="middle" font-size="13" font-weight="bold" fill="#000">Imaging system</text>
+  <text x="100" y="248" text-anchor="middle" font-size="11" fill="#000">X-ray / lab equipment</text>
+  <text x="100" y="264" text-anchor="middle" font-size="11" fill="#000">video output</text>
+  <text x="100" y="280" text-anchor="middle" font-size="11" fill="#000">DVI, HDMI, VGA</text>
+
+  <!-- NDI converter / encoder -->
+  <rect x="237" y="215" width="207" height="90" rx="6" fill="#E2F0D9" stroke="#2E7D32" stroke-width="1.5"/>
+  <text x="340" y="243" text-anchor="middle" font-size="13" font-weight="bold" fill="#000">NDI converter / encoder</text>
+  <text x="340" y="262" text-anchor="middle" font-size="11" fill="#000">e.g. Magewell Pro Convert</text>
+  <text x="340" y="280" text-anchor="middle" font-size="11" fill="#000">Link to PC: Ethernet (NDI)</text>
+
+  <!-- Windows PC -->
+  <rect x="511" y="165" width="198" height="190" rx="6" fill="#DEEBF7" stroke="#1F6FA8" stroke-width="2"/>
+  <text x="610" y="236" text-anchor="middle" font-size="13" font-weight="bold" fill="#000">Windows 11 PC</text>
+  <text x="610" y="258" text-anchor="middle" font-size="11" fill="#000">NDI-Recorder.exe</text>
+  <text x="610" y="274" text-anchor="middle" font-size="11" fill="#000">(NDI input only)</text>
+
+  <!-- Outputs -->
+  <rect x="767" y="105" width="160" height="82" rx="6" fill="#F2F2F2" stroke="#595959" stroke-width="1.5"/>
+  <text x="847" y="135" text-anchor="middle" font-size="13" font-weight="bold" fill="#000">Display</text>
+  <text x="847" y="162" text-anchor="middle" font-size="11" fill="#000">Live preview</text>
+
+  <rect x="767" y="213" width="160" height="95" rx="6" fill="#F2F2F2" stroke="#595959" stroke-width="1.5"/>
+  <text x="847" y="243" text-anchor="middle" font-size="13" font-weight="bold" fill="#000">Local / network disk</text>
+  <text x="847" y="262" text-anchor="middle" font-size="11" fill="#000">MP4 (H.264 / HEVC)</text>
+  <text x="847" y="278" text-anchor="middle" font-size="11" fill="#000">AVI (raw / Lagarith)</text>
+
+  <rect x="767" y="322" width="160" height="84" rx="6" fill="#F2F2F2" stroke="#595959" stroke-width="1.5"/>
+  <text x="847" y="352" text-anchor="middle" font-size="13" font-weight="bold" fill="#000">Web browser</text>
+  <text x="847" y="371" text-anchor="middle" font-size="11" fill="#000">NDI device web page</text>
+  <text x="847" y="387" text-anchor="middle" font-size="11" fill="#000">User guide (HTML)</text>
+
+  <!-- Arrows -->
+  <line x1="180" y1="260" x2="237" y2="260" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="444" y1="260" x2="511" y2="260" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="709" y1="250" x2="767" y2="146" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="709" y1="260" x2="767" y2="260" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="709" y1="270" x2="767" y2="364" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Footer -->
+  <text x="470" y="500" text-anchor="middle" font-size="11" fill="#000">NDI-Recorder edition: NDI sources only.</text>
+</svg>

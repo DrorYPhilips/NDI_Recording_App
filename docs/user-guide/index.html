@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NDI-Recorder User Guide</title>
+<style>
+  :root { --accent: #0b5cad; --muted: #5a6270; --border: #d6dbe3; --note: #eef5fc; --warn: #fff6e5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.6 "Segoe UI", Arial, sans-serif; color: #1d2330; background: #f6f8fb; }
+  header { background: var(--accent); color: #fff; padding: 28px 40px; }
+  header h1 { margin: 0; font-size: 30px; }
+  header p { margin: 4px 0 0; opacity: .9; }
+  .layout { display: flex; max-width: 1200px; margin: 0 auto; }
+  nav { position: sticky; top: 0; align-self: flex-start; width: 250px; padding: 24px 16px 24px 24px; }
+  nav h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
+  nav ol { padding-left: 20px; margin: 0; }
+  nav li { margin: 4px 0; }
+  nav a { color: var(--accent); text-decoration: none; }
+  nav a:hover { text-decoration: underline; }
+  main { flex: 1; min-width: 0; padding: 24px 40px 60px 16px; }
+  section { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 8px 28px 20px; margin-bottom: 24px; }
+  h2 { color: var(--accent); border-bottom: 2px solid var(--border); padding-bottom: 6px; }
+  h3 { margin-bottom: 4px; }
+  figure { margin: 16px 0; text-align: center; }
+  figure img { max-width: 100%; border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,.12); }
+  figcaption { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: #eef1f6; }
+  .note, .warn { border-left: 4px solid var(--accent); background: var(--note); padding: 10px 14px; margin: 14px 0; border-radius: 4px; }
+  .warn { border-color: #d98a00; background: var(--warn); }
+  kbd, .ui { font-family: "Segoe UI", Arial, sans-serif; font-weight: 600; background: #eef1f6; border: 1px solid var(--border); border-radius: 3px; padding: 0 5px; white-space: nowrap; }
+  @media (max-width: 860px) { .layout { display: block; } nav { position: static; width: auto; } main { padding: 16px; } section { padding: 4px 14px 14px; } td, th { overflow-wrap: anywhere; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>NDI-Recorder User Guide</h1>
+  <p>Record and monitor NDI video sources on Windows.</p>
+</header>
+<div class="layout">
+<nav>
+  <h2>Contents</h2>
+  <ol>
+    <li><a href="#overview">Main window overview</a></li>
+<li><a href="#sources">Connecting to an NDI source</a></li>
+    <li><a href="#settings">Recording settings</a></li>
+    <li><a href="#anonymization">Masking private information</a></li>
+    <li><a href="#record">Recording a video</a></li>
+    <li><a href="#existing">When the file already exists</a></li>
+    <li></li>
+    <li><a href="#ndisettings">NDI device settings</a></li>
+    <li><a href="#status">Status and information lines</a></li>
+    <li><a href="#build">Build number</a></li>
+    <li><a href="#troubleshooting">Troubleshooting</a></li>
+  </ol>
+</nav>
+<main>
+
+<section id="overview">
+  <h2>1. Main window overview</h2>
+  <p>When NDI-Recorder starts it opens the <b>recording screen</b>. The selected source is shown in the live preview, and all recording settings are above it.</p>
+  <figure>
+    <img src="images/main-screen.png" alt="NDI-Recorder recording screen with a live NDI preview">
+    <figcaption>Figure 1 – Recording screen with a live preview of an NDI source.</figcaption>
+  </figure>
+  <table>
+    <tr><th>Control</th><th>Purpose</th></tr>
+    <tr><td><span class="ui">Video source</span></td><td></td></tr>
+
+    <tr><td><span class="ui">NDI device IP</span> + <span class="ui">Apply IP</span></td><td>Enter the IP address of the NDI device. The app connects to its NDI source to preview and record.</td></tr>
+    <tr><td><span class="ui">NDI settings...</span></td><td>Opens a menu with two choices:<br><span class="ui">Groups settings...</span> sets the NDI groups to search for sources. Enter comma-separated names; the default is <code>Public,Intrasight_Plus,IntraSight</code>. <span class="ui">Default</span>, or a blank field, restores it. Include <code>Public</code> if needed.<br><span class="ui">NDI device settings...</span> opens the device's web settings page in your browser (see <a href="#ndisettings">NDI device settings</a>).</td></tr>
+    <tr><td><span class="ui">Refresh</span></td><td>Search for sources again (for example, after you connect a new device).</td></tr>
+    <tr><td><span class="ui">Save to</span> + <span class="ui">Browse...</span></td><td>Output file name and folder.</td></tr>
+    <tr><td><span class="ui">Format</span>, <span class="ui">Bitrate</span>, <span class="ui">Record FPS</span>, <span class="ui">Color</span></td><td>How the video is encoded (see <a href="#settings">Recording settings</a>).</td></tr>
+    <tr><td><span class="ui">Draw mask</span> / <span class="ui">Clear masks</span></td><td>Draw up to five gray rectangles over private areas in the preview. Masks are permanently applied to the saved video.</td></tr>
+    <tr><td><span class="ui">Zoom in</span> / <span class="ui">Zoom out</span> / <span class="ui">Fit</span></td><td>Zoom the preview to mark small areas precisely. Mouse wheel also zooms; right-drag pans. <span class="ui">Fit</span> returns to the full picture.</td></tr>
+    <tr><td><span class="ui">User guide</span></td><td>Opens this guide. You can also press <kbd>F1</kbd>.</td></tr>
+    
+    <tr><td><span class="ui">Start recording</span></td><td>Start the recording. While recording, this button changes to <span class="ui">Stop recording</span>.</td></tr>
+  </table>
+</section>
+
+<section id="sources">
+  <h2>2. Connecting to an NDI source</h2>
+  <ol>
+
+    <li>Type the device IP address (for example <code>172.22.2.2</code>) in <span class="ui">NDI device IP</span> and click <span class="ui">Apply IP</span>. The app searches for that device and uses its NDI source. The preview starts automatically after a few seconds.</li>
+    <li>If the source does not appear, check the IP address and the network, then click <span class="ui">Refresh</span>.</li>
+     type the device IP address (for example <code>172.22.2.2</code>) in <span class="ui">NDI device IP</span> and click <span class="ui">Apply IP</span>. The source list is cleared and refreshed, and after a few seconds the device's NDI sources appear together with the automatically discovered sources. To go back to automatic discovery only, clear the field and click <span class="ui">Apply IP</span> again.</li>
+  </ol>
+
+</section>
+
+<section id="settings">
+  <h2>3. Recording settings</h2>
+  <figure>
+    <img src="images/settings.png" alt="Recording settings: MP4 H.264, bitrate 8 Mbps, custom 10 FPS, monochrome">
+    <figcaption>Figure 2 – Example: MP4 (H.264) at 8 Mbps, custom frame rate of 10 FPS, monochrome 8-bit. The preview shows how the recording will look.</figcaption>
+  </figure>
+
+  <h3>Save to</h3>
+  <p>Each recording gets an automatic file name from the date and time it starts, in the format <code>Rec_ddmmyy_HHMM</code>. For example, <code>Rec_231126_1036.avi</code> is 23.11.26 at 10:36. The file is saved in the folder shown in <span class="ui">Save to</span>; click <span class="ui">Browse...</span> to choose a different folder. If the file name has no folder, the file is saved in the folder the app was started from. The file extension follows the selected format (<code>.mp4</code> or <code>.avi</code>).</p>
+
+  <h3>Format</h3>
+  <table>
+    <tr><th>Format</th><th>When to use it</th></tr>
+    <tr><td>MP4 (H.264)</td><td>Small files that play everywhere.</td></tr>
+    <tr><td>MP4 (H.265/HEVC)</td><td>About half the size of H.264 at the same quality. Requires an HEVC-capable player.</td></tr>
+    <tr><td>AVI (uncompressed)</td><td>Exact pixels, no compression. Very large files – needs a fast disk.</td></tr>
+    <tr><td>AVI (Lagarith)</td><td>Lossless compression (exact pixels, smaller than uncompressed). Requires the Lagarith codec to be installed. Click <span class="ui">Codec settings...</span> to configure it.</td></tr>
+  </table>
+
+  <h3>Bitrate</h3>
+  <p>For MP4 formats only. Choose <b>Auto</b>, one of the presets <b>Low (4 Mbps)</b>, <b>Medium (8 Mbps)</b>, <b>High (16 Mbps)</b> or <b>Very high (40 Mbps)</b>, or type your own value from <b>1 to 1000</b> Mbps. A higher bitrate gives better quality and larger files. <b>Auto</b> lets the encoder choose the bitrate.</p>
+  <p><b>Variable</b> (variable bitrate, VBR): when ticked, the bitrate is a target that changes with the picture content, with the chosen value as the average. When unticked, the bitrate is constant (CBR). This option has no effect when <b>Auto</b> is selected.</p>
+
+  <h3>Record FPS</h3>
+  <table>
+    <tr><th>Choice</th><th>Result</th></tr>
+    <tr><td>Same as source</td><td>Records every frame at the source frame rate (default).</td></tr>
+    <tr><td>30 FPS / 15 FPS / 7.5 FPS</td><td>Records at a lower, fixed frame rate to make smaller files.</td></tr>
+    <tr><td>Custom FPS</td><td>A box appears next to the list. Enter any rate from <b>1 to 85</b> FPS; decimals are allowed (for example <code>12.5</code>).</td></tr>
+  </table>
+
+  <h3>Color</h3>
+  <table>
+    <tr><th>Choice</th><th>Result</th></tr>
+    <tr><td>Source color</td><td>Records the picture as it arrives.</td></tr>
+    <tr><td>Monochrome 8-bit (green channel)</td><td>Records only the green channel as 8-bit grayscale. Use this for sync-on-green sources. The preview changes to gray, so you can check the result before you record.</td></tr>
+  </table>
+  <h3 id="anonymization">Masking private information (anonymization)</h3>
+  <ol>
+    <li>Select the source you plan to record and wait for its live preview.</li>
+    <li>Click <span class="ui">Draw mask (0/5)</span>, then drag a rectangle over the private area in the video picture. Drag inside the picture, not the black bars around it.</li>
+    <li>To zoom in for small areas, use the mouse wheel or <span class="ui">Zoom in</span>. Right-drag to pan the picture while zoomed, and click <span class="ui">Fit</span> to see the whole picture again. Masks stay aligned while zooming.</li>
+    <li>To cover more areas, drag another rectangle, up to five masks. To stop adding masks, click <span class="ui">Draw mask</span> again. Click <span class="ui">Clear masks</span> to remove all masks and start over.</li>
+    <li>Check that every private area is fully covered by a gray rectangle before clicking <span class="ui">Start recording</span>.</li>
+  </ol>
+  <figure>
+    <img src="images/masking.png" alt="Recording screen with two gray masks covering the clock and the QR code in the preview">
+    <figcaption>Figure 3 – Two gray masks drawn over private areas. Up to five masks can be added; <span class="ui">Draw mask</span> is disabled when the limit is reached.</figcaption>
+  </figure>
+  <div class="warn"><b>Important:</b> masks are permanently applied to every frame in the saved recording; the covered original pixels are not included in the output. Masks stay at the same source position and do not follow moving content. Changing the video source clears the masks.</div>
+  <div class="note">Settings cannot be changed while recording. Stop the recording first.</div>
+</section>
+
+<section id="record">
+  <h2>4. Recording a video</h2>
+  <ol>
+    <li>Choose the source and settings as described above. If needed, add privacy masks before recording and check that they fully cover the private information in the preview.</li>
+    <li>Click <span class="ui">Start recording</span>. The settings are locked, the status line shows <i>Recording video...</i> and the <span class="ui">Recording time</span> counter starts.</li>
+    <li>Click <span class="ui">Stop recording</span> to finish. The status line shows <i>Recording saved.</i></li>
+  </ol>
+  <figure>
+    <img src="images/recording.png" alt="Recording in progress with the recording timer running">
+    <figcaption>Figure 4 – Recording in progress. The settings are locked and the timer is running.</figcaption>
+  </figure>
+  <div class="note">NDI-Recorder records video only (no audio).</div>
+</section>
+
+<section id="existing">
+  <h2>5. When the file already exists</h2>
+  <p>If a file with the same name already exists when you click <span class="ui">Start recording</span>, NDI-Recorder asks what to do:</p>
+  <figure>
+    <img src="images/file-exists.png" alt="Dialog: Output file already exists">
+    <figcaption>Figure 5 – Output file already exists.</figcaption>
+  </figure>
+  <table>
+    <tr><th>Button</th><th>Result</th></tr>
+    <tr><td>Overwrite existing file</td><td>Replaces the old recording. <b>The old file is lost.</b></td></tr>
+    <tr><td>Use numbered filename</td><td>Keeps the old file and records to the next free name, for example <code>ndi-recording_1.mp4</code>.</td></tr>
+    <tr><td>Choose another filename...</td><td>Opens a Save dialog so you can choose a new name or folder.</td></tr>
+    <tr><td>Cancel</td><td>Does not start recording.</td></tr>
+  </table>
+</section>
+
+
+
+<section id="ndisettings">
+  <h2>7. NDI device settings</h2>
+  <p>Many NDI devices (for example converters and cameras) have their own settings web page. To open it:</p>
+  <ol>
+    <li>Wait for the preview, so the <b>Source IP</b> line shows its address.</li>
+    <li>Click <span class="ui">NDI settings...</span> and choose <span class="ui">NDI device settings...</span>. The device's web page (for example <code>http://172.22.2.2/</code>) opens in your default web browser.</li>
+    <li>Log in with the device's own username and password if it asks for them, and change the settings there.</li>
+  </ol>
+  <p>The button is disabled while recording. If no NDI source is selected yet, it opens the page for the applied <span class="ui">NDI device IP</span>. If neither is available, the app shows a message instead.</p>
+  <p>The <span class="ui">NDI device IP</span> and receive groups you apply on the main screen are saved in <code>settings.ini</code> next to the application, so they stay with the folder when you copy it.</p>
+</section>
+
+<section id="status">
+  <h2>8. Status and information lines</h2>
+  <table>
+    <tr><th>Line</th><th>Shows</th></tr>
+    <tr><td>Status (below the buttons)</td><td>What the app is doing: connecting, recording, saved, or an error message.</td></tr>
+    <tr><td>Recording time</td><td>Length of the current (or last) recording.</td></tr>
+    <tr><td>Video</td><td>Source resolution and frame rate.</td></tr>
+    <tr><td>Source IP</td><td>Network address of the selected NDI source.</td></tr>
+    <tr><td>System</td><td>CPU, memory, disk and GPU load. If the disk or CPU stays near 100%, use a compressed format or a lower frame rate.</td></tr>
+    <tr><td>Free space</td><td>Free space on the recording drive (for example <code>Free C:\ 120 GB</code>). Marked LOW below 20 GB and CRITICAL below 15 GB. While recording, shows an estimate of the time left.</td></tr>
+  </table>
+  <p>Recording cannot start when the recording drive has less than 15 GB free, and it stops automatically when free space falls below 15 GB. If the folder is on the Windows system drive, the app asks for confirmation before starting.</p>
+</section>
+
+<section id="build">
+  <h2>9. Build number</h2>
+  <p>The window title shows the version and build number, for example <b>NDI-Recorder v1.0 (Build 4)</b>. Please include the build number when you report a problem.</p>
+</section>
+
+<section id="troubleshooting">
+  <h2>10. Troubleshooting</h2>
+  <table>
+    <tr><th>Problem</th><th>What to try</th></tr>
+    <tr><td>Source is not in the list</td><td>Click <span class="ui">Refresh</span>. For NDI on another subnet, enter its IP and click <span class="ui">Apply IP</span>. Check that the device is sending NDI and that the PC and the device are on a reachable network.</td></tr>
+    <tr><td>"Enter a numeric IPv4 or IPv6 address"</td><td>Use a numeric address such as <code>192.168.1.20</code>, not a host name.</td></tr>
+    <tr><td>Bitrate or Custom FPS error</td><td>A typed bitrate must be 1–1000 Mbps (or Auto); Custom FPS must be 1–85.</td></tr>
+    <tr><td>"Lagarith unavailable"</td><td>Install the Lagarith codec, or choose another format.</td></tr>
+
+    <tr><td>Recording drops frames or stutters</td><td>Watch the <b>System</b> line. Use MP4, a lower Record FPS, or save to a faster local disk.</td></tr>
+  </table>
+</section>
+
+</main>
+</div>
+</body>
+</html>

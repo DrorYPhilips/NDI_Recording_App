@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470" viewBox="0 0 1000 470" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 z" fill="#1F6FAE"/>
+    </marker>
+  </defs>
+  <text x="500" y="40" text-anchor="middle" font-size="22" font-weight="bold">Build Structure - NDI-Recorder edition</text>
+
+  <!-- Source code -->
+  <rect x="30" y="75" width="240" height="110" rx="10" fill="#F2F2F2" stroke="#555555" stroke-width="2"/>
+  <text x="150" y="105" text-anchor="middle" font-size="16" font-weight="bold">Source code</text>
+  <text x="150" y="130" text-anchor="middle" font-size="13">src/main.cpp</text>
+  <text x="150" y="150" text-anchor="middle" font-size="13">tests/recording_test.cpp</text>
+  <text x="150" y="170" text-anchor="middle" font-size="13">CMakeLists.txt</text>
+
+  <!-- Build -->
+  <rect x="330" y="75" width="260" height="110" rx="10" fill="#DDEAF6" stroke="#1F6FAE" stroke-width="2"/>
+  <text x="460" y="105" text-anchor="middle" font-size="16" font-weight="bold">CMake + MSVC (x64, Release)</text>
+  <text x="460" y="130" text-anchor="middle" font-size="13">UNICODE build, /W4</text>
+  <text x="460" y="150" text-anchor="middle" font-size="13">Links NDI 6 SDK</text>
+  <text x="460" y="170" text-anchor="middle" font-size="13">No capture-card SDKs</text>
+
+  <!-- App folder -->
+  <rect x="650" y="75" width="320" height="110" rx="10" fill="#F2F2F2" stroke="#555555" stroke-width="2"/>
+  <text x="810" y="105" text-anchor="middle" font-size="16" font-weight="bold">NDI-Recorder folder</text>
+  <text x="810" y="130" text-anchor="middle" font-size="13">NDI-Recorder.exe</text>
+  <text x="810" y="150" text-anchor="middle" font-size="13">user-guide\</text>
+  <text x="810" y="170" text-anchor="middle" font-size="13">build\Release\NDI-Recorder\</text>
+
+  <!-- Runtime DLLs -->
+  <rect x="650" y="240" width="320" height="110" rx="10" fill="#FFF7DD" stroke="#B8A23A" stroke-width="2"/>
+  <text x="810" y="270" text-anchor="middle" font-size="16" font-weight="bold">Runtime DLLs (same folder)</text>
+  <text x="810" y="295" text-anchor="middle" font-size="13">Processing.NDI.Lib.x64.dll</text>
+  <text x="810" y="315" text-anchor="middle" font-size="13">No capture-card DLLs</text>
+
+  <!-- Tests -->
+  <rect x="330" y="240" width="260" height="110" rx="10" fill="#E2F0D9" stroke="#3A7D2C" stroke-width="2"/>
+  <text x="460" y="270" text-anchor="middle" font-size="16" font-weight="bold">Test executable</text>
+  <text x="460" y="295" text-anchor="middle" font-size="13">ndi-recorder-tests.exe</text>
+  <text x="460" y="315" text-anchor="middle" font-size="13">9 CTest cases</text>
+
+  <!-- Arrows -->
+  <line x1="270" y1="130" x2="330" y2="130" stroke="#1F6FAE" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="590" y1="130" x2="650" y2="130" stroke="#1F6FAE" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="460" y1="185" x2="460" y2="240" stroke="#1F6FAE" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="810" y1="185" x2="810" y2="240" stroke="#1F6FAE" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+  <!-- Footer -->
+  <text x="500" y="400" text-anchor="middle" font-size="14">NDI is the only capture input.</text>
+  <text x="500" y="425" text-anchor="middle" font-size="12" fill="#555555">USB, VFW camera, Epiphan and Datapath support is not part of this app. build-number.txt increments on source change.</text>
+</svg>

@@ -1,0 +1,15 @@
+{
+	"folders": [
+		{
+			"path": "."
+		}
+	],
+	"settings": {
+		"cmake.cmakePath": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\cmake.exe",
+		"cmake.ctestPath": "C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin\\ctest.exe",
+		"cmake.ctest.testExplorerIntegrationEnabled": true,
+		"cmake.useCMakePresets": "always",
+		"git.ignoreLimitWarning": true,
+		"dotnet.preferCSharpExtension": true
+	}
+}

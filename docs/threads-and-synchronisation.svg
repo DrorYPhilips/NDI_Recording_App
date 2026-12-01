@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="310" viewBox="0 0 960 310" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 z" fill="#1F6FAE"/>
+    </marker>
+  </defs>
+  <text x="480" y="28" text-anchor="middle" font-size="15" font-weight="bold">Threads and Synchronisation</text>
+
+  <!-- UI thread -->
+  <rect x="20" y="50" width="200" height="120" rx="8" fill="#DDEAF6" stroke="#1F6FAE" stroke-width="2"/>
+  <text x="120" y="80" text-anchor="middle" font-size="14" font-weight="bold">UI thread</text>
+  <text x="120" y="102" text-anchor="middle" font-size="12">Win32 message loop,</text>
+  <text x="120" y="120" text-anchor="middle" font-size="12">controls, timers,</text>
+  <text x="120" y="138" text-anchor="middle" font-size="12">WM_PAINT draws latest frame</text>
+
+  <!-- Preview / capture -->
+  <rect x="270" y="50" width="230" height="120" rx="8" fill="#E2F0D9" stroke="#3A7D2C" stroke-width="2"/>
+  <text x="385" y="80" text-anchor="middle" font-size="14" font-weight="bold">Preview / capture thread</text>
+  <text x="385" y="102" text-anchor="middle" font-size="12">one per preview session</text>
+  <text x="385" y="120" text-anchor="middle" font-size="12">(PreviewSession.worker)</text>
+  <text x="385" y="138" text-anchor="middle" font-size="12">NDI source</text>
+
+  <!-- Recording worker -->
+  <rect x="540" y="50" width="220" height="120" rx="8" fill="#FDF0E0" stroke="#D08A2E" stroke-width="2"/>
+  <text x="650" y="80" text-anchor="middle" font-size="14" font-weight="bold">Recording worker</text>
+  <text x="650" y="109" text-anchor="middle" font-size="12">Record() opens its own</text>
+  <text x="650" y="127" text-anchor="middle" font-size="12">NDI receiver and queues frames</text>
+
+  <!-- Writer thread -->
+  <rect x="800" y="50" width="140" height="120" rx="8" fill="#FDF0E0" stroke="#D08A2E" stroke-width="2"/>
+  <text x="870" y="80" text-anchor="middle" font-size="14" font-weight="bold">Writer thread</text>
+    <text x="870" y="118" text-anchor="middle" font-size="12">WriteQueuedFrames</text>
+  <text x="870" y="136" text-anchor="middle" font-size="12">encodes frames from</text>
+  <text x="870" y="154" text-anchor="middle" font-size="12">the Record() queue</text>
+
+  <!-- Arrows -->
+  <line x1="270" y1="110" x2="220" y2="110" stroke="#1F6FAE" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="500" y1="110" x2="540" y2="110" stroke="#1F6FAE" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="760" y1="110" x2="800" y2="110" stroke="#1F6FAE" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Shared state -->
+  <rect x="20" y="210" width="920" height="80" rx="8" fill="#F2F2F2" stroke="#555555" stroke-width="2"/>
+  <text x="480" y="234" text-anchor="middle" font-size="14" font-weight="bold">Shared state</text>
+  <text x="480" y="256" text-anchor="middle" font-size="12">std::mutex protects PreviewSession and CameraQueue; CameraQueue::changed (condition_variable) signals new frames.</text>
+  <text x="480" y="276" text-anchor="middle" font-size="12">std::atomic flags handle stop and close; status text is posted to the UI thread (PostMessage), so only it touches controls.</text>
+</svg>

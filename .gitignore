@@ -1,0 +1,7 @@
+.tools/
+vcpkg_installed/
+*.avi
+
+build/
+NDI 6 SDK/
+lagarith/

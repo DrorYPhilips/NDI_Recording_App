@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Table 4: Main Software Modules</title>
+<style>
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 10pt; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #000; padding: 4px 6px; vertical-align: top; text-align: left; }
+  th { font-weight: bold; }
+  code { font-family: Consolas, "Courier New", monospace; font-size: 9pt; }
+</style>
+</head>
+<body>
+<p><b>Table 4: Main Software Modules</b></p>
+<table>
+  <tr>
+    <th style="width: 40%;">Module / main functions</th>
+    <th>Notes</th>
+  </tr>
+  <tr>
+    <td><code>wWinMain</code>, <code>WindowProcedure</code>, <code>CreateControls</code>, <code>LayoutControls</code></td>
+    <td>Win32 main window, controls, layout, timers and message handling. Loads settings and starts source discovery at start-up.</td>
+  </tr>
+  <tr>
+    <td><code>RefreshSources</code></td>
+    <td>Builds the source list from NDI discovery. NDI is the only source type.</td>
+  </tr>
+  <tr>
+    <td><code>Preview</code></td>
+    <td>NDI preview, started by <code>StartPreviewSession</code> on its own thread. Scales each frame for display.</td>
+  </tr>
+  <tr>
+    <td><code>PreviewProcedure</code></td>
+    <td>Draws the latest frame with letterboxing (GDI <code>StretchDIBits</code>), or a status text when no recent frame exists.</td>
+  </tr>
+  <tr>
+    <td><code>StartRecording</code>, <code>StopRecording</code></td>
+    <td>Validates the selection and output path, handles an existing file, and starts or stops the recording worker.</td>
+  </tr>
+  <tr>
+    <td><code>Record</code>, <code>WriteQueuedFrames</code></td>
+    <td>Recording workers. <code>Record</code> receives NDI frames and queues them; <code>WriteQueuedFrames</code> runs the queue-to-writer loop on a separate thread.</td>
+  </tr>
+  <tr>
+    <td><code>FrameRateConverter</code></td>
+    <td>Optional output frame rate: repeats or skips frames by arrival time to keep real-time duration.</td>
+  </tr>
+  <tr>
+    <td><code>AviWriter</code>, <code>Mp4Writer</code>, <code>GreenToGrayWriter</code>, <code>CreateWriter</code></td>
+    <td>File writers, created by <code>CreateWriter</code> (see sections AVI Writer and MP4 Writer).</td>
+  </tr>
+</table>
+</body>
+</html>

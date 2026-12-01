@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="575" viewBox="0 0 840 575" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1F6FA8"/>
+    </marker>
+  </defs>
+
+  <rect width="840" height="575" fill="#FFFFFF"/>
+  <text x="420" y="22" text-anchor="middle" font-size="15" font-weight="bold" fill="#000">Software Data Flow (NDI-Recorder, one recording source)</text>
+
+  <!-- Input -->
+  <rect x="18" y="42" width="175" height="34" rx="6" fill="#E2F0D9" stroke="#2E7D32" stroke-width="1.5"/>
+  <text x="105" y="63" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">NDI receiver (NDI SDK)</text>
+
+  <!-- CameraFrame -->
+  <rect x="244" y="110" width="158" height="92" rx="6" fill="#DEEBF7" stroke="#1F6FA8" stroke-width="1.5"/>
+  <text x="323" y="131" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">CameraFrame</text>
+  <text x="323" y="150" text-anchor="middle" font-size="11" fill="#000">32-bit BGRX pixels</text>
+  <text x="323" y="165" text-anchor="middle" font-size="11" fill="#000">size, frame rate,</text>
+  <text x="323" y="180" text-anchor="middle" font-size="11" fill="#000">arrival time</text>
+
+  <!-- Preview -->
+  <rect x="470" y="42" width="166" height="66" rx="6" fill="#DEEBF7" stroke="#1F6FA8" stroke-width="1.5"/>
+  <text x="553" y="60" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">PreviewSession</text>
+  <text x="553" y="76" text-anchor="middle" font-size="11" fill="#000">latest frame only</text>
+  <text x="553" y="90" text-anchor="middle" font-size="11" fill="#000">(mutex protected)</text>
+
+  <rect x="671" y="42" width="150" height="60" rx="6" fill="#F2F2F2" stroke="#595959" stroke-width="1.5"/>
+  <text x="746" y="62" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">Preview window</text>
+  <text x="746" y="78" text-anchor="middle" font-size="11" fill="#000">WM_PAINT -&gt;</text>
+  <text x="746" y="92" text-anchor="middle" font-size="11" fill="#000">StretchDIBits (GDI)</text>
+
+  <!-- Queue -->
+  <rect x="470" y="160" width="166" height="74" rx="6" fill="#DEEBF7" stroke="#1F6FA8" stroke-width="1.5"/>
+  <text x="553" y="180" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">CameraQueue</text>
+  <text x="553" y="197" text-anchor="middle" font-size="11" fill="#000">FIFO, up to 4 GiB</text>
+  <text x="553" y="211" text-anchor="middle" font-size="11" fill="#000">overflow stops recording</text>
+  <text x="553" y="225" text-anchor="middle" font-size="11" fill="#000">and reports frame loss</text>
+
+  <!-- Writer thread -->
+  <rect x="470" y="294" width="166" height="68" rx="6" fill="#DEEBF7" stroke="#1F6FA8" stroke-width="1.5"/>
+  <text x="553" y="314" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">Writer thread</text>
+  <text x="553" y="331" text-anchor="middle" font-size="11" fill="#000">WriteQueuedFrames()</text>
+  <text x="553" y="347" text-anchor="middle" font-size="11" fill="#000">creates writer on 1st frame</text>
+
+  <!-- Frame rate converter -->
+  <rect x="252" y="294" width="166" height="68" rx="6" fill="#FBF8DD" stroke="#B8A23A" stroke-width="1.5"/>
+  <text x="335" y="314" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">FrameRateConverter</text>
+  <text x="335" y="331" text-anchor="middle" font-size="11" fill="#000">optional: 30 / 15 / 7.5 /</text>
+  <text x="335" y="347" text-anchor="middle" font-size="11" fill="#000">custom FPS (drop/repeat)</text>
+
+  <!-- Green to gray -->
+  <rect x="34" y="294" width="166" height="68" rx="6" fill="#FBF8DD" stroke="#B8A23A" stroke-width="1.5"/>
+  <text x="117" y="314" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">GreenToGrayWriter</text>
+  <text x="117" y="331" text-anchor="middle" font-size="11" fill="#000">optional: monochrome</text>
+  <text x="117" y="347" text-anchor="middle" font-size="11" fill="#000">MP4 / Lagarith only</text>
+
+  <!-- Writers -->
+  <rect x="34" y="411" width="166" height="70" rx="6" fill="#DEEBF7" stroke="#1F6FA8" stroke-width="1.5"/>
+  <text x="117" y="431" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">AviWriter</text>
+  <text x="117" y="448" text-anchor="middle" font-size="11" fill="#000">VFW AVIFile API</text>
+  <text x="117" y="463" text-anchor="middle" font-size="11" fill="#000">BGRX / 8-bit gray / Lagarith</text>
+
+  <rect x="252" y="411" width="166" height="70" rx="6" fill="#DEEBF7" stroke="#1F6FA8" stroke-width="1.5"/>
+  <text x="335" y="431" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">Mp4Writer</text>
+  <text x="335" y="448" text-anchor="middle" font-size="11" fill="#000">Media Foundation</text>
+  <text x="335" y="463" text-anchor="middle" font-size="11" fill="#000">Sink Writer H.264 / HEVC</text>
+
+  <!-- Output -->
+  <rect x="520" y="411" width="166" height="60" rx="6" fill="#F2F2F2" stroke="#595959" stroke-width="1.5"/>
+  <text x="603" y="431" text-anchor="middle" font-size="12" font-weight="bold" fill="#000">Output file</text>
+  <text x="603" y="448" text-anchor="middle" font-size="11" fill="#000">.avi or .mp4</text>
+  <text x="603" y="463" text-anchor="middle" font-size="11" fill="#000">finalised on Stop</text>
+
+  <!-- Arrows -->
+  <line x1="193" y1="59" x2="244" y2="140" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="402" y1="130" x2="470" y2="75" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="636" y1="75" x2="671" y2="75" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="402" y1="165" x2="470" y2="195" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="430" y="222" text-anchor="middle" font-size="10" fill="#1F6FA8">while recording</text>
+  <line x1="553" y1="234" x2="553" y2="294" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="470" y1="328" x2="418" y2="328" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="252" y1="328" x2="200" y2="328" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="117" y1="362" x2="117" y2="385" stroke="#1F6FA8" stroke-width="2"/>
+  <line x1="117" y1="385" x2="335" y2="385" stroke="#1F6FA8" stroke-width="2"/>
+  <line x1="117" y1="385" x2="117" y2="411" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="335" y1="385" x2="335" y2="411" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="117" y1="481" x2="117" y2="500" stroke="#1F6FA8" stroke-width="2"/>
+  <line x1="335" y1="481" x2="335" y2="500" stroke="#1F6FA8" stroke-width="2"/>
+  <line x1="117" y1="500" x2="603" y2="500" stroke="#1F6FA8" stroke-width="2"/>
+  <line x1="603" y1="500" x2="603" y2="471" stroke="#1F6FA8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Footer -->
+  <text x="420" y="545" text-anchor="middle" font-size="11" fill="#000">Optional stages are bypassed when "Same as source" FPS and "Source color" are selected.</text>
+  <text x="420" y="560" text-anchor="middle" font-size="11" fill="#000">Monochrome uncompressed AVI is written by AviWriter directly as 8-bit grayscale.</text>
+</svg>

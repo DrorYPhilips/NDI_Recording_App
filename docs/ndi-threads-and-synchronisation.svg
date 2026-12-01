@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="660" viewBox="0 0 1200 660" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto">
+      <path d="M0,0 L10,4 L0,8 z" fill="#1f6fae"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="660" fill="#ffffff"/>
+  <text x="600" y="34" text-anchor="middle" font-size="24" font-weight="bold" fill="#222222">NDI Recorder: Threads and Synchronisation</text>
+
+  <rect x="435" y="58" width="330" height="75" rx="8" fill="#f2f2f2" stroke="#555555" stroke-width="2"/>
+  <text x="600" y="90" text-anchor="middle" font-size="19" font-weight="bold">Selected NDI source</text>
+  <text x="600" y="115" text-anchor="middle" font-size="15">Two independent receiver connections</text>
+
+  <path d="M600 133 V160 H275 V190" fill="none" stroke="#1f6fae" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <path d="M600 133 V160 H925 V190" fill="none" stroke="#1f6fae" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+  <rect x="60" y="190" width="430" height="140" rx="8" fill="#e2f0d9" stroke="#3a7d2c" stroke-width="2"/>
+  <text x="275" y="222" text-anchor="middle" font-size="19" font-weight="bold">NDI preview thread</text>
+  <text x="275" y="251" text-anchor="middle" font-size="16">Preview() uses a preview receiver</text>
+  <text x="275" y="277" text-anchor="middle" font-size="16">Stores the latest scaled preview frame</text>
+  <text x="275" y="303" text-anchor="middle" font-size="16">PreviewSession protects shared state</text>
+
+  <rect x="710" y="190" width="430" height="140" rx="8" fill="#fdf0e0" stroke="#d08a2e" stroke-width="2"/>
+  <text x="925" y="222" text-anchor="middle" font-size="19" font-weight="bold">Recording worker</text>
+  <text x="925" y="251" text-anchor="middle" font-size="16">Record() uses a separate NDI receiver</text>
+  <text x="925" y="277" text-anchor="middle" font-size="16">Copies received video frames</text>
+  <text x="925" y="303" text-anchor="middle" font-size="16">Stops and reports capture errors</text>
+
+  <path d="M275 330 V420" fill="none" stroke="#1f6fae" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="288" y="380" font-size="15" fill="#1f6fae">Latest preview</text>
+  <path d="M925 330 V370 H675 V420" fill="none" stroke="#1f6fae" stroke-width="2.5" marker-end="url(#arrow)"/>
+
+  <rect x="60" y="420" width="430" height="140" rx="8" fill="#ddeaf6" stroke="#1f6fae" stroke-width="2"/>
+  <text x="275" y="452" text-anchor="middle" font-size="19" font-weight="bold">UI thread</text>
+  <text x="275" y="481" text-anchor="middle" font-size="16">Win32 message loop, controls and timers</text>
+  <text x="275" y="507" text-anchor="middle" font-size="16">Draws the latest preview frame</text>
+  <text x="275" y="533" text-anchor="middle" font-size="16">Displays recording status and errors</text>
+
+  <rect x="550" y="420" width="250" height="140" rx="8" fill="#f2f2f2" stroke="#555555" stroke-width="2"/>
+  <text x="675" y="452" text-anchor="middle" font-size="19" font-weight="bold">Frame queue</text>
+  <text x="675" y="481" text-anchor="middle" font-size="16">Bounded in memory</text>
+  <text x="675" y="507" text-anchor="middle" font-size="16">Up to 4 GiB pixel data</text>
+  <text x="675" y="533" text-anchor="middle" font-size="16">Mutex and condition variable</text>
+
+  <path d="M800 490 H900" fill="none" stroke="#1f6fae" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="900" y="420" width="250" height="140" rx="8" fill="#fdf0e0" stroke="#d08a2e" stroke-width="2"/>
+  <text x="1025" y="452" text-anchor="middle" font-size="19" font-weight="bold">Writer thread</text>
+  <text x="1025" y="481" text-anchor="middle" font-size="16">WriteQueuedFrames()</text>
+  <text x="1025" y="507" text-anchor="middle" font-size="16">Processes queued frames</text>
+  <text x="1025" y="533" text-anchor="middle" font-size="16">Writes AVI or MP4</text>
+
+  <text x="600" y="615" text-anchor="middle" font-size="16" fill="#333333">Preview and recording use separate NDI receivers; the preview does not feed the recording queue.</text>
+</svg>
