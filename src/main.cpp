@@ -95,6 +95,7 @@ constexpr int kClearPrivacyMasksControl = 1022;
 constexpr int kZoomInPreviewControl = 1023;
 constexpr int kZoomOutPreviewControl = 1024;
 constexpr int kZoomFitPreviewControl = 1025;
+constexpr int kDefaultSettingsControl = 1028;
 constexpr int kNdiMenuGroups = 1026;
 constexpr int kNdiMenuDevicePage = 1027;
 // Used when no groups are saved, so devices in these groups are found on first start.
@@ -102,6 +103,28 @@ constexpr wchar_t kDefaultNdiGroups[] = L"Public,Intrasight_Plus,IntraSight";
 constexpr int kFormatAvi = 1;
 constexpr int kFormatHevc = 2;
 constexpr int kFormatLagarith = 3;
+
+// Default settings, used at startup and by the "Default settings" button.
+// Combo box values are list positions:
+//   format:     0 = MP4 (H.264), 1 = AVI (uncompressed), 2 = MP4 (HEVC), 3 = AVI (Lagarith)
+//   bitrate:    0 = Auto, 1 = 4 Mbps, 2 = 8 Mbps, 3 = 16 Mbps, 4 = 40 Mbps
+//   frame rate: 0 = Same as source, 1 = 30 FPS, 2 = 15 FPS, 3 = 7.5 FPS, 4 = Custom
+//   color:      0 = Source color, 1 = Monochrome
+// kDefaultNdiGroups (above) is the default groups list.
+constexpr wchar_t kDefaultDeviceIp[] = L"172.22.2.2";
+constexpr int kDefaultFormat = kFormatLagarith;
+constexpr int kDefaultBitrate = 0;
+constexpr bool kDefaultVariableBitrate = false;
+constexpr int kDefaultFrameRate = 2;
+constexpr wchar_t kDefaultCustomFrameRate[] = L"";
+constexpr int kDefaultColor = 1;
+// Default Lagarith codec options, written to HKCU\Software\Lagarith by "Default settings".
+// The codec keeps its options there per user, shared by every program that uses it.
+constexpr bool kDefaultLagarithNullFrames = false;
+constexpr bool kDefaultLagarithSuggestRgb = true;
+constexpr bool kDefaultLagarithMultithread = true;
+constexpr bool kDefaultLagarithNoUpsample = false;
+constexpr wchar_t kDefaultLagarithMode[] = L"RGB";  // RGBA, RGB, YUY2 or YV12
 constexpr DWORD kLagarithFourCC = mmioFOURCC('L', 'A', 'G', 'S');
 
 enum class RecordingFormat {
@@ -192,7 +215,7 @@ HWND g_customFrameRateControl = nullptr;
 HWND g_colorControl = nullptr;
 HWND g_privacyMaskControl = nullptr;
 HWND g_clearPrivacyMasksControl = nullptr;
-bool g_monochromePreview = false;
+bool g_monochromePreview = kDefaultColor == kColorMonochrome;
 constexpr size_t kMaxPrivacyMasks = 5;
 std::vector<PrivacyMask> g_privacyMasks;
 std::optional<PrivacyMask> g_dragPrivacyMask;
@@ -221,7 +244,7 @@ bool SamePrivacyMaskSource(const NdiSource& left, const NdiSource& right) {
 NDIlib_find_instance_t g_finder = nullptr;
 
 struct NdiSettings {
-    std::wstring deviceIp;
+    std::wstring deviceIp = kDefaultDeviceIp;
     std::wstring groups = kDefaultNdiGroups;
 };
 
@@ -1767,6 +1790,7 @@ void EnableRecordingControls(bool enabled) {
         SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) == kCustomFrameRate);
     EnableWindow(g_codecSettingsControl, enabled);
     EnableWindow(g_colorControl, enabled);
+    EnableWindow(GetDlgItem(g_window, kDefaultSettingsControl), enabled);
     UpdatePrivacyMaskControls();
 }
 
@@ -1902,8 +1926,14 @@ void LoadAppSettings(const std::wstring& path, NdiSettings& settings) {
     settings = {};
     if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
     wchar_t buffer[128]{};
-    GetPrivateProfileStringW(L"NDI", L"DeviceIp", L"", buffer, 128, path.c_str());
-    if (IsNumericIp(buffer)) settings.deviceIp = buffer;
+    // A missing key keeps the default IP; a blank one means automatic discovery only.
+    constexpr wchar_t kMissing[] = L"\x01";
+    GetPrivateProfileStringW(L"NDI", L"DeviceIp", kMissing, buffer, 128, path.c_str());
+    if (buffer[0] == L'\0') {
+        settings.deviceIp.clear();
+    } else if (wcscmp(buffer, kMissing) != 0 && IsNumericIp(buffer)) {
+        settings.deviceIp = buffer;
+    }
     wchar_t groups[4096]{};
     GetPrivateProfileStringW(L"NDI", L"GroupsUtf16", L"", groups, 4096, path.c_str());
     const std::wstring savedGroups = DecodeNdiGroups(groups);
@@ -2715,6 +2745,81 @@ void StopRecording() {
     }
 }
 
+void WriteLagarithDefaults() {
+    HKEY key = nullptr;
+    LSTATUS status = RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Lagarith", 0, nullptr, 0,
+                                     KEY_SET_VALUE, nullptr, &key, nullptr);
+    if (status != ERROR_SUCCESS) {
+        throw std::runtime_error("Could not open the Lagarith settings in the registry.");
+    }
+    struct KeyHandle {
+        HKEY value;
+        ~KeyHandle() { RegCloseKey(value); }
+    } handle{key};
+    const auto setFlag = [&](const wchar_t* name, bool enabled) {
+        const DWORD value = enabled ? 1 : 0;
+        if (status == ERROR_SUCCESS) {
+            status = RegSetValueExW(key, name, 0, REG_DWORD,
+                                    reinterpret_cast<const BYTE*>(&value), sizeof(value));
+        }
+    };
+    setFlag(L"NullFrames", kDefaultLagarithNullFrames);
+    setFlag(L"SuggestRGB", kDefaultLagarithSuggestRgb);
+    setFlag(L"Multithread", kDefaultLagarithMultithread);
+    setFlag(L"NoUpsample", kDefaultLagarithNoUpsample);
+    if (status == ERROR_SUCCESS) {
+        status = RegSetValueExW(key, L"Mode", 0, REG_SZ,
+                                reinterpret_cast<const BYTE*>(kDefaultLagarithMode),
+                                sizeof(kDefaultLagarithMode));
+    }
+    if (status != ERROR_SUCCESS) {
+        throw std::runtime_error("Could not save the Lagarith settings in the registry.");
+    }
+}
+
+void RestoreDefaultSettings() {
+    if (g_recording) return;
+    if (MessageBoxW(g_window, L"Restore the default settings? This resets the NDI device IP, "
+                    L"NDI groups, format, bitrate, frame rate, color and Lagarith settings.",
+                    kAppName, MB_YESNO | MB_ICONQUESTION) != IDYES) {
+        return;
+    }
+    if (!RestartNdiDiscovery(kDefaultDeviceIp, kDefaultNdiGroups)) return;
+    SetWindowTextW(g_discoveryIpControl, kDefaultDeviceIp);
+    g_ndiSettings.deviceIp = kDefaultDeviceIp;
+    g_ndiSettings.groups = kDefaultNdiGroups;
+    try {
+        SaveAppSettings(AppSettingsPath(), g_ndiSettings);
+    } catch (const std::exception& error) {
+        const std::string message = error.what();
+        MessageBoxW(g_window, (L"The defaults are active but could not be saved for next time:\n" +
+                               std::wstring(message.begin(), message.end())).c_str(),
+                    kAppName, MB_OK | MB_ICONWARNING);
+    }
+
+    SendMessageW(g_formatControl, CB_SETCURSEL, kDefaultFormat, 0);
+    UpdatePathExtension();
+    SendMessageW(g_bitrateControl, CB_SETCURSEL, kDefaultBitrate, 0);
+    SendMessageW(g_variableBitrateControl, BM_SETCHECK,
+                 kDefaultVariableBitrate ? BST_CHECKED : BST_UNCHECKED, 0);
+    UpdateCompressionControls();
+    SendMessageW(g_frameRateControl, CB_SETCURSEL, kDefaultFrameRate, 0);
+    SetWindowTextW(g_customFrameRateControl, kDefaultCustomFrameRate);
+    UpdateFrameRateControls();
+    SendMessageW(g_colorControl, CB_SETCURSEL, kDefaultColor, 0);
+    g_monochromePreview = kDefaultColor == kColorMonochrome;
+    InvalidateRect(g_previewControl, nullptr, FALSE);
+    g_lagarithState.clear();
+    try {
+        WriteLagarithDefaults();
+    } catch (const std::exception& error) {
+        const std::string message = error.what();
+        MessageBoxW(g_window, std::wstring(message.begin(), message.end()).c_str(),
+                    L"Lagarith settings", MB_OK | MB_ICONWARNING);
+    }
+    SetStatus(L"Default settings restored.");
+}
+
 void CreateControls(HWND window) {
     // The source list is the internal source selection; it is never shown.
     g_sourceControl = CreateWindowW(
@@ -2756,7 +2861,8 @@ void CreateControls(HWND window) {
     SendMessageW(g_formatControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AVI (uncompressed)"));
     SendMessageW(g_formatControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"MP4 (H.265/HEVC)"));
     SendMessageW(g_formatControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AVI (Lagarith)"));
-    SendMessageW(g_formatControl, CB_SETCURSEL, kFormatLagarith, 0);
+    SendMessageW(g_formatControl, CB_SETCURSEL, kDefaultFormat, 0);
+    UpdatePathExtension();
     g_bitrateLabel = CreateWindowW(L"STATIC", L"Bitrate:", WS_CHILD | WS_VISIBLE,
                                   320, 148 + kRowShift, 105, 24, window, nullptr, nullptr, nullptr);
     g_bitrateControl = CreateWindowW(L"COMBOBOX", L"",
@@ -2766,10 +2872,12 @@ void CreateControls(HWND window) {
     for (const auto& preset : kBitratePresets) {
         SendMessageW(g_bitrateControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(preset.label));
     }
-    SendMessageW(g_bitrateControl, CB_SETCURSEL, 0, 0);
+    SendMessageW(g_bitrateControl, CB_SETCURSEL, kDefaultBitrate, 0);
     g_variableBitrateControl = CreateWindowW(L"BUTTON", L"Variable",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 586, 146 + kRowShift, 90, 24, window,
         nullptr, nullptr, nullptr);
+    SendMessageW(g_variableBitrateControl, BM_SETCHECK,
+                 kDefaultVariableBitrate ? BST_CHECKED : BST_UNCHECKED, 0);
     g_codecSettingsControl = CreateWindowW(L"BUTTON", L"Codec settings...",
         WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, 320, 142 + kRowShift, 160, 30, window,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCodecSettingsControl)), nullptr, nullptr);
@@ -2784,8 +2892,8 @@ void CreateControls(HWND window) {
     for (const wchar_t* choice : {L"Same as source", L"30 FPS", L"15 FPS", L"7.5 FPS", L"Custom FPS"}) {
         SendMessageW(g_frameRateControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice));
     }
-    SendMessageW(g_frameRateControl, CB_SETCURSEL, 0, 0);
-    g_customFrameRateControl = CreateWindowW(L"EDIT", L"",
+    SendMessageW(g_frameRateControl, CB_SETCURSEL, kDefaultFrameRate, 0);
+    g_customFrameRateControl = CreateWindowW(L"EDIT", kDefaultCustomFrameRate,
         WS_CHILD | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
         320, 189 + kRowShift, 200, 26, window, nullptr, nullptr, nullptr);
     SendMessageW(g_customFrameRateControl, EM_SETLIMITTEXT, 16, 0);
@@ -2802,7 +2910,7 @@ void CreateControls(HWND window) {
     SendMessageW(g_colorControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Source color"));
     SendMessageW(g_colorControl, CB_ADDSTRING, 0,
                  reinterpret_cast<LPARAM>(L"Monochrome 8-bit (green channel)"));
-    SendMessageW(g_colorControl, CB_SETCURSEL, 0, 0);
+    SendMessageW(g_colorControl, CB_SETCURSEL, kDefaultColor, 0);
     CreateWindowW(L"BUTTON", L"User guide", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                   0, 232 + kRowShift, 105, 30, window,
                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(kHelpControl)), nullptr, nullptr);
@@ -2853,6 +2961,9 @@ void CreateControls(HWND window) {
     g_diskInfoControl = CreateWindowW(
         L"STATIC", L"", WS_CHILD | WS_VISIBLE, 20, 0, 560, 20, window,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kDiskInfoControl)), nullptr, nullptr);
+    CreateWindowW(L"BUTTON", L"Default settings", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                  475, 286 + kRowShift, 105, 30, window,
+                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kDefaultSettingsControl)), nullptr, nullptr);
 }
 
 void LayoutControls(HWND window) {
@@ -2879,6 +2990,7 @@ void LayoutControls(HWND window) {
     MoveWindow(g_addressInfoControl, 20, infoTop + 22, width - 20, 20, TRUE);
     MoveWindow(g_performanceInfoControl, 20, infoTop + 44, width - 20, 20, TRUE);
     MoveWindow(g_diskInfoControl, 20, infoTop + 66, width - 20, 20, TRUE);
+    MoveWindow(GetDlgItem(window, kDefaultSettingsControl), width - 105, 286 + kRowShift, 105, 30, TRUE);
 }
 
 LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
@@ -2953,6 +3065,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             return 0;
         case kCodecSettingsControl:
             ConfigureLagarith();
+            return 0;
+        case kDefaultSettingsControl:
+            RestoreDefaultSettings();
             return 0;
         case kFrameRateControl:
             if (HIWORD(wParam) == CBN_SELCHANGE) UpdateFrameRateControls();

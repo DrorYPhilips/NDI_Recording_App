@@ -79,6 +79,7 @@
     <tr><td><span class="ui">User guide</span></td><td>Opens this guide. You can also press <kbd>F1</kbd>.</td></tr>
     
     <tr><td><span class="ui">Start recording</span></td><td>Start the recording. While recording, this button changes to <span class="ui">Stop recording</span>.</td></tr>
+    <tr><td><span class="ui">Default settings</span></td><td>Restores the built-in defaults: NDI device IP <code>172.22.2.2</code>, NDI groups <code>Public,Intrasight_Plus,IntraSight</code>, format AVI (Lagarith), bitrate Auto with Variable off, Record FPS 15, color Monochrome 8-bit (green channel), and the Lagarith codec options (Enable Null Frames off, Always Suggest RGB for Output on, Use Multithreading on, Prevent Upsampling When Decoding off, Mode RGB). The Lagarith options are shared by every program that uses the codec. The save folder and file name are not changed. Disabled while recording.</td></tr>
   </table>
 </section>
 
@@ -119,8 +120,8 @@
   <h3>Record FPS</h3>
   <table>
     <tr><th>Choice</th><th>Result</th></tr>
-    <tr><td>Same as source</td><td>Records every frame at the source frame rate (default).</td></tr>
-    <tr><td>30 FPS / 15 FPS / 7.5 FPS</td><td>Records at a lower, fixed frame rate to make smaller files.</td></tr>
+    <tr><td>Same as source</td><td>Records every frame at the source frame rate.</td></tr>
+    <tr><td>30 FPS / 15 FPS / 7.5 FPS</td><td>Records at a lower, fixed frame rate to make smaller files. 15 FPS is the default.</td></tr>
     <tr><td>Custom FPS</td><td>A box appears next to the list. Enter any rate from <b>1 to 85</b> FPS; decimals are allowed (for example <code>12.5</code>).</td></tr>
   </table>
 
@@ -128,7 +129,7 @@
   <table>
     <tr><th>Choice</th><th>Result</th></tr>
     <tr><td>Source color</td><td>Records the picture as it arrives.</td></tr>
-    <tr><td>Monochrome 8-bit (green channel)</td><td>Records only the green channel as 8-bit grayscale. Use this for sync-on-green sources. The preview changes to gray, so you can check the result before you record.</td></tr>
+    <tr><td>Monochrome 8-bit (green channel)</td><td>Records only the green channel as 8-bit grayscale (default). Use this for sync-on-green sources. The preview changes to gray, so you can check the result before you record.</td></tr>
   </table>
   <h3 id="anonymization">Masking private information (anonymization)</h3>
   <ol>

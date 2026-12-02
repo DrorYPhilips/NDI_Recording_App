@@ -54,14 +54,31 @@ Windows Media Foundation encoders; HEVC requires a compatible installed
 encoder. AVI supports uncompressed video or the separately installed 64-bit
 Lagarith VFW codec.
 
+To install Lagarith 1.3.27, run `lagarith\LagarithSetup_1327.exe`. Or, for a
+manual install, run `lagarith\Lagarith_1327\install.bat` from an administrator
+command prompt. It copies the 64-bit and 32-bit codecs into the Windows system
+folders and registers them.
+
+**Default settings** restores the built-in defaults: NDI device IP
+`172.22.2.2`, NDI groups `Public,Intrasight_Plus,IntraSight`, format AVI
+(Lagarith), bitrate Auto with Variable off, Record FPS 15, color Monochrome
+8-bit (green channel). The same values are used on first start. It also writes
+the default Lagarith codec options to `HKCU\Software\Lagarith`: Enable Null
+Frames off, Always Suggest RGB for Output on, Use Multithreading on, Prevent
+Upsampling When Decoding off, Mode RGB. These options are per user and apply
+to every program that uses Lagarith. All defaults are defined by the
+`kDefault...` constants near the top of
+`src\main.cpp`. The save folder and file name are not changed. The button is
+disabled while recording.
+
 If the output file already exists, choose **Overwrite existing file**,
 **Use numbered filename** (for example, `video_1.mp4`, skipping names already in
 use), **Choose another filename...**, or **Cancel**. Cancel is the default.
 Choosing another existing filename shows the same options again. The final
 filename is shown in **Save to** before recording starts.
 
-**Color** selects **Source color** (default) or **Monochrome 8-bit (green
-channel)**. Monochrome uses each pixel's green value as its gray level and
+**Color** selects **Source color** or **Monochrome 8-bit (green
+channel)** (default). Monochrome uses each pixel's green value as its gray level and
 ignores red and blue, which suits sync-on-green (SOG) and other signals that
 carry the image only on green. The preview shows the result. **AVI (uncompressed)** is saved as true
 8-bit grayscale (a quarter of the color file size). MP4 and Lagarith encoders
@@ -137,8 +154,8 @@ This version records video only. AVI files can be large.
 
 ### Recording frame rate
 
-**Record FPS** defaults to **Same as source**, preserving the existing behavior.
-Alternatively, choose **30 FPS**, **15 FPS**, **7.5 FPS**, or **Custom FPS**.
+**Record FPS** defaults to **15 FPS**. Alternatively, choose **Same as
+source**, **30 FPS**, **7.5 FPS**, or **Custom FPS**.
 Custom FPS accepts 1 through 85 FPS with up to three decimal places, using a
 decimal point (for example, `12.5` or `29.97`). The selection is retained for
 subsequent recordings until the app closes and cannot be changed while recording.

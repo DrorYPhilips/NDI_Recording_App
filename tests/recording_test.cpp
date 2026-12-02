@@ -63,17 +63,23 @@ void CheckNdiSettings(const TempDirectory& temp) {
 
     const std::wstring path = temp.File(L"settings\\settings.ini");
     NdiSettings settings;
-    settings.deviceIp = L"172.22.2.2";
+    settings.deviceIp = L"10.0.0.5";
     settings.groups = L"Public,Intrasight_Plus,\u4e2d\u6587";
     SaveAppSettings(path, settings);
     NdiSettings loaded;
     LoadAppSettings(path, loaded);
     Require(loaded.deviceIp == settings.deviceIp, "The NDI device IP was not saved for the next start.");
     Require(loaded.groups == settings.groups, "The NDI receive groups were not saved for the next start.");
-    SaveAppSettings(path, NdiSettings{});
+    NdiSettings cleared;
+    cleared.deviceIp.clear();
+    SaveAppSettings(path, cleared);
     LoadAppSettings(path, loaded);
     Require(loaded.deviceIp.empty(), "The cleared NDI device IP was not saved.");
     Require(loaded.groups == kDefaultNdiGroups, "Default NDI receive groups were not saved.");
+    Require(WritePrivateProfileStringW(L"NDI", L"DeviceIp", nullptr, path.c_str()) != FALSE,
+            "Could not remove the saved NDI device IP.");
+    LoadAppSettings(path, loaded);
+    Require(loaded.deviceIp == kDefaultDeviceIp, "A missing NDI device IP did not use the default.");
     Require(WritePrivateProfileStringW(L"NDI", L"GroupsUtf16", L"", path.c_str()) != FALSE,
             "Could not write blank NDI groups.");
     LoadAppSettings(path, loaded);

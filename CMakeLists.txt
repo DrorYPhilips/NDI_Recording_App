@@ -59,7 +59,7 @@ function(configure_recorder target)
     target_include_directories(${target} PRIVATE "${NDI_SDK_ROOT}/Include" "${CMAKE_CURRENT_BINARY_DIR}/generated")
     target_compile_definitions(${target} PRIVATE UNICODE _UNICODE)
     target_link_libraries(${target} PRIVATE
-        "${NDI_LIBRARY}" comctl32 comdlg32 mf mfplat mfreadwrite mfuuid ole32 pdh shell32 vfw32 ws2_32)
+        "${NDI_LIBRARY}" advapi32 comctl32 comdlg32 mf mfplat mfreadwrite mfuuid ole32 pdh shell32 vfw32 ws2_32)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
     endif()
