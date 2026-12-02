@@ -3,8 +3,10 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <ws2tcpip.h>
+#include <iphlpapi.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <vfw.h>
@@ -49,8 +51,16 @@
 #include <utility>
 #include <vector>
 
+// GDI+ headers use unqualified min and max, which NOMINMAX removes.
+using std::max;
+using std::min;
+#include <gdiplus.h>
+
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "mf.lib")
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
@@ -65,8 +75,6 @@ namespace {
 constexpr wchar_t kWindowClass[] = L"NdiRecorderWindow";
 constexpr wchar_t kPreviewClass[] = L"NdiRecorderPreview";
 constexpr wchar_t kAppName[] = APP_NAME_W;
-// The layout has no visible source row, so the controls below the Save row move up by one row.
-constexpr int kRowShift = -44;
 constexpr wchar_t kWindowTitle[] = APP_NAME_W L" v" APP_VERSION L" (Build " APP_BUILD_NUMBER L")";
 constexpr UINT kStatusMessage = WM_APP + 1;
 constexpr int kSourceControl = 1001;
@@ -79,25 +87,35 @@ constexpr int kStatusControl = 1007;
 constexpr int kTimerControl = 1008;
 constexpr int kStreamInfoControl = 1009;
 constexpr int kAddressInfoControl = 1010;
-constexpr int kPerformanceInfoControl = 1011;
-constexpr int kDiskInfoControl = 1012;
 constexpr int kDiscoveryIpControl = 1012;
 constexpr int kApplyIpControl = 1013;
 constexpr int kCodecSettingsControl = 1014;
+constexpr int kBitrateControl = 1015;
+constexpr int kVariableBitrateControl = 1016;
 constexpr int kFrameRateControl = 1017;
 constexpr int kCustomFrameRate = 4;
 constexpr int kColorControl = 1018;
 constexpr int kColorMonochrome = 1;
 constexpr int kHelpControl = 1019;
-constexpr int kNdiSettingsControl = 1020;
+constexpr int kDevicePageControl = 1020;
 constexpr int kPrivacyMaskControl = 1021;
 constexpr int kClearPrivacyMasksControl = 1022;
 constexpr int kZoomInPreviewControl = 1023;
 constexpr int kZoomOutPreviewControl = 1024;
 constexpr int kZoomFitPreviewControl = 1025;
+constexpr int kGroupsControl = 1026;
+constexpr int kApplyGroupsControl = 1027;
 constexpr int kDefaultSettingsControl = 1028;
-constexpr int kNdiMenuGroups = 1026;
-constexpr int kNdiMenuDevicePage = 1027;
+constexpr int kDefaultGroupsControl = 1029;
+constexpr int kSourceListControl = 1030;
+constexpr int kCustomFrameRateControl = 1031;
+constexpr int kCustomBitrateControl = 1032;
+constexpr int kOpenFolderControl = 1033;
+// Icon rail buttons: Record and Settings (one per page).
+constexpr int kRailControl = 1100;
+constexpr int kRailPages = 2;
+// Option buttons: group * 10 + index (see SegmentGroup).
+constexpr int kSegmentControl = 1200;
 // Used when no groups are saved, so devices in these groups are found on first start.
 constexpr wchar_t kDefaultNdiGroups[] = L"Public,Intrasight_Plus,IntraSight";
 constexpr int kFormatAvi = 1;
@@ -202,19 +220,20 @@ HWND g_timerControl = nullptr;
 HWND g_previewControl = nullptr;
 HWND g_streamInfoControl = nullptr;
 HWND g_addressInfoControl = nullptr;
-HWND g_performanceInfoControl = nullptr;
-HWND g_diskInfoControl = nullptr;
 HWND g_discoveryIpControl = nullptr;
-HWND g_bitrateLabel = nullptr;
+HWND g_groupsControl = nullptr;
+HWND g_sourceListControl = nullptr;
 HWND g_bitrateControl = nullptr;
+HWND g_customBitrateControl = nullptr;
 HWND g_variableBitrateControl = nullptr;
 HWND g_codecSettingsControl = nullptr;
-HWND g_ndiSettingsControl = nullptr;
 HWND g_frameRateControl = nullptr;
 HWND g_customFrameRateControl = nullptr;
 HWND g_colorControl = nullptr;
 HWND g_privacyMaskControl = nullptr;
 HWND g_clearPrivacyMasksControl = nullptr;
+// The MP4 bitrate is a custom value typed by the user rather than a preset.
+bool g_customBitrate = false;
 bool g_monochromePreview = kDefaultColor == kColorMonochrome;
 constexpr size_t kMaxPrivacyMasks = 5;
 std::vector<PrivacyMask> g_privacyMasks;
@@ -237,6 +256,12 @@ PreviewView g_panStartView;
 std::vector<uint8_t> g_lagarithState;
 void UpdatePrivacyMaskControls();
 void ClearPrivacyMasks();
+void SyncSourceList();
+void InvalidateZoomLabel();
+void InvalidateChrome();
+void InvalidateSegments();
+void RefreshLagarithOptions();
+void LayoutControls(HWND window);
 std::vector<NdiSource> g_sources;
 bool SamePrivacyMaskSource(const NdiSource& left, const NdiSource& right) {
     return left.ndiName == right.ndiName;
@@ -249,6 +274,11 @@ struct NdiSettings {
 };
 
 NdiSettings g_ndiSettings;
+// Network state for the header badge. g_lastVideo is when the preview last had a fresh frame;
+// g_connectionLost is set when a source that was sending video disappears from discovery.
+std::chrono::steady_clock::time_point g_lastVideo{};
+bool g_connectionLost = false;
+bool g_networkUp = true;
 std::thread g_worker;
 std::atomic<bool> g_stopRequested{false};
 std::atomic<int64_t> g_requestedStopTime{0};
@@ -322,6 +352,13 @@ std::mutex& g_previewMutex = g_recordPreview.mutex;
 std::shared_ptr<const PreviewFrame>& g_previewFrame = g_recordPreview.frame;
 std::wstring& g_previewError = g_recordPreview.error;
 
+struct SystemLoad {
+    std::optional<double> cpu;
+    std::optional<double> memory;
+    std::optional<double> disk;
+    std::optional<double> gpu;
+};
+
 class PerformanceMonitor {
 public:
     PerformanceMonitor() {
@@ -337,8 +374,8 @@ public:
         if (query_) PdhCloseQuery(query_);
     }
 
-    std::wstring Sample() {
-        std::optional<double> cpu;
+    SystemLoad Sample() {
+        SystemLoad load;
         FILETIME idle{}, kernel{}, user{};
         if (GetSystemTimes(&idle, &kernel, &user)) {
             const auto value = [](const FILETIME& time) {
@@ -350,7 +387,7 @@ public:
                 const uint64_t totalDelta = totalTime - previousTotal_;
                 const uint64_t idleDelta = idleTime - previousIdle_;
                 if (idleDelta <= totalDelta) {
-                    cpu = 100.0 * static_cast<double>(totalDelta - idleDelta) /
+                    load.cpu = 100.0 * static_cast<double>(totalDelta - idleDelta) /
                         static_cast<double>(totalDelta);
                 }
             }
@@ -359,28 +396,17 @@ public:
         }
 
         MEMORYSTATUSEX memory{sizeof(memory)};
-        const bool memoryAvailable = GlobalMemoryStatusEx(&memory) != FALSE;
-        std::optional<double> disk;
-        std::optional<double> gpu;
+        if (GlobalMemoryStatusEx(&memory)) load.memory = memory.dwMemoryLoad;
         if (query_ && PdhCollectQueryData(query_) == ERROR_SUCCESS) {
             PDH_FMT_COUNTERVALUE value{};
             if (disk_ && PdhGetFormattedCounterValue(disk_, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
                                                      nullptr, &value) == ERROR_SUCCESS &&
                 (value.CStatus == PDH_CSTATUS_VALID_DATA || value.CStatus == PDH_CSTATUS_NEW_DATA)) {
-                disk = value.doubleValue;
+                load.disk = value.doubleValue;
             }
-            gpu = GpuUtilization();
+            load.gpu = GpuUtilization();
         }
-        const auto percent = [](const std::optional<double>& value) {
-            if (!value) return std::wstring(L"N/A");
-            wchar_t text[32]{};
-            swprintf_s(text, L"%.0f%%", *value);
-            return std::wstring(text);
-        };
-        const std::optional<double> memoryPercent = memoryAvailable
-            ? std::optional<double>(memory.dwMemoryLoad) : std::nullopt;
-        return L"System: CPU " + percent(cpu) + L" | Memory " + percent(memoryPercent) +
-            L" | Disk active " + percent(disk) + L" | GPU busiest engine " + percent(gpu);
+        return load;
     }
 
 private:
@@ -1253,9 +1279,13 @@ void Record(RecordingOptions options) {
     PostRecordingResult(writerError, wroteFrames);
 }
 
+// The preview can fill most of the window, so it keeps up to 1280x720 pixels to stay sharp.
+constexpr double kMaxPreviewWidth = 1280.0;
+constexpr double kMaxPreviewHeight = 720.0;
+
 std::shared_ptr<PreviewFrame> MakePreviewFrame(const NDIlib_video_frame_v2_t& frame) {
     ValidateFrame(frame);
-    const double scale = std::min({1.0, 480.0 / frame.xres, 270.0 / frame.yres});
+    const double scale = std::min({1.0, kMaxPreviewWidth / frame.xres, kMaxPreviewHeight / frame.yres});
     auto preview = std::make_shared<PreviewFrame>();
     preview->width = std::max(1, static_cast<int>(frame.xres * scale));
     preview->height = std::max(1, static_cast<int>(frame.yres * scale));
@@ -1418,6 +1448,7 @@ void UpdatePreviewSource(bool force = false) {
     g_previewName = source.ndiName;
     g_previewAddress = source.address;
     StartPreviewSession(g_recordPreview, source);
+    InvalidateChrome();
 }
 
 std::wstring FormatRecordingTime(ULONGLONG start, ULONGLONG end, ULONGLONG now) {
@@ -1431,7 +1462,14 @@ std::wstring FormatRecordingTime(ULONGLONG start, ULONGLONG end, ULONGLONG now) 
 void UpdateRecordingTimer() {
     const std::wstring text = FormatRecordingTime(
         g_recordStart.load(), g_recordEnd.load(), GetTickCount64());
-    SetWindowTextW(g_timerControl, text.c_str());
+    // The large timer shows only the time; the label is implied by the page.
+    const auto colon = text.find(L": ");
+    const std::wstring time = colon == std::wstring::npos ? text : text.substr(colon + 2);
+    static std::wstring shown;
+    if (time != shown) {
+        shown = time;
+        SetWindowTextW(g_timerControl, time.c_str());
+    }
 }
 
 void UpdateStreamInformation() {
@@ -1461,12 +1499,15 @@ void UpdateStreamInformation() {
 
 void UpdatePrivacyMaskControls() {
     if (!g_privacyMaskControl) return;
-    const std::wstring label = L"Draw mask (" + std::to_wstring(g_privacyMasks.size()) + L"/" +
+    const std::wstring drawLabel = L"Draw mask (" + std::to_wstring(g_privacyMasks.size()) + L"/" +
         std::to_wstring(kMaxPrivacyMasks) + L")";
-    SetWindowTextW(g_privacyMaskControl, label.c_str());
+    SetWindowTextW(g_privacyMaskControl, g_drawingPrivacyMask ? L"Cancel drawing" : drawLabel.c_str());
     EnableWindow(g_privacyMaskControl, !g_recording &&
         (g_drawingPrivacyMask || g_privacyMasks.size() < kMaxPrivacyMasks));
     EnableWindow(g_clearPrivacyMasksControl, !g_recording && !g_privacyMasks.empty());
+    InvalidateRect(g_privacyMaskControl, nullptr, FALSE);
+    if (g_window) LayoutControls(g_window);
+    InvalidateChrome();
 }
 
 void ClearPrivacyMasks() {
@@ -1561,12 +1602,17 @@ void ZoomRecordPreview(double factor, POINT anchor) {
     next.panY = anchor.y - anchorY * height - (area.bottom - height) / 2.0;
     g_recordView = ClampPreviewView(next, area, frame->width, frame->height);
     InvalidateRect(g_previewControl, nullptr, FALSE);
+    InvalidateZoomLabel();
 }
 
 LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     PreviewSession* session = &g_recordPreview;
     if (message == WM_ERASEBKGND) {
         return 1;
+    }
+    if (message == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT && g_drawingPrivacyMask) {
+        SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+        return TRUE;
     }
     if (message == WM_MOUSEWHEEL) {
         POINT point{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
@@ -1750,13 +1796,25 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
                           pixels, &bitmap, DIB_RGB_COLORS, SRCCOPY);
             const HBRUSH maskBrush = CreateSolidBrush(RGB(128, 128, 128));
             if (maskBrush) {
-                for (const auto& mask : g_privacyMasks) {
-                    const RECT rectangle = PrivacyMaskRect(mask, image);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, RGB(34, 34, 34));
+                for (size_t i = 0; i < g_privacyMasks.size(); ++i) {
+                    const RECT rectangle = PrivacyMaskRect(g_privacyMasks[i], image);
                     FillRect(dc, &rectangle, maskBrush);
+                    RECT number{rectangle.left + 5, rectangle.top + 2, rectangle.right, rectangle.bottom};
+                    const std::wstring label = std::to_wstring(i + 1);
+                    DrawTextW(dc, label.c_str(), -1, &number, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOCLIP);
                 }
                 if (g_dragPrivacyMask) {
                     const RECT rectangle = PrivacyMaskRect(*g_dragPrivacyMask, image);
-                    FrameRect(dc, &rectangle, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+                    const HPEN dash = CreatePen(PS_DASH, 1, RGB(79, 195, 247));
+                    const HGDIOBJ oldPen = SelectObject(dc, dash);
+                    const HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                    SetBkMode(dc, TRANSPARENT);
+                    Rectangle(dc, rectangle.left, rectangle.top, rectangle.right, rectangle.bottom);
+                    SelectObject(dc, oldBrush);
+                    SelectObject(dc, oldPen);
+                    DeleteObject(dash);
                 }
                 DeleteObject(maskBrush);
             }
@@ -1774,25 +1832,7 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
-void EnableRecordingControls(bool enabled) {
-    EnableWindow(g_sourceControl, enabled);
-    EnableWindow(GetDlgItem(g_window, kRefreshControl), enabled);
-    EnableWindow(g_discoveryIpControl, enabled);
-    EnableWindow(GetDlgItem(g_window, kApplyIpControl), enabled);
-    EnableWindow(g_ndiSettingsControl, enabled);
-    EnableWindow(g_pathControl, enabled);
-    EnableWindow(GetDlgItem(g_window, kBrowseControl), enabled);
-    EnableWindow(g_formatControl, enabled);
-    EnableWindow(g_bitrateControl, enabled);
-    EnableWindow(g_variableBitrateControl, enabled);
-    EnableWindow(g_frameRateControl, enabled);
-    EnableWindow(g_customFrameRateControl, enabled &&
-        SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) == kCustomFrameRate);
-    EnableWindow(g_codecSettingsControl, enabled);
-    EnableWindow(g_colorControl, enabled);
-    EnableWindow(GetDlgItem(g_window, kDefaultSettingsControl), enabled);
-    UpdatePrivacyMaskControls();
-}
+void EnableRecordingControls(bool enabled);
 
 struct alignas(DWORD) DialogTemplate {
     DLGTEMPLATE base{};
@@ -1973,8 +2013,11 @@ bool RestartNdiDiscovery(const std::wstring& deviceIp, const std::wstring& group
     NDIlib_find_destroy(g_finder);
     g_finder = finder;
     StopPreview();
+    g_connectionLost = false;
+    g_lastVideo = {};
     g_sources.clear();
     SendMessageW(g_sourceControl, CB_RESETCONTENT, 0, 0);
+    SyncSourceList();
     SetStatus(L"Searching for NDI sources. Discovery may take a few seconds.");
     return true;
 }
@@ -1998,76 +2041,19 @@ void ApplyDiscoveryIp() {
     }
 }
 
-constexpr int kNdiGroupsEdit = 1201;
-constexpr int kNdiGroupsDefault = 1202;
-
-INT_PTR CALLBACK NdiGroupsDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == WM_INITDIALOG) {
-        auto* groups = reinterpret_cast<std::wstring*>(lParam);
-        SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(groups));
-        SetWindowTextW(dialog, L"NDI receive groups");
-        const auto control = [&](const wchar_t* type, const wchar_t* text, DWORD style,
-                                 int x, int y, int width, int height, int id) {
-            return CreateWindowW(type, text, WS_CHILD | WS_VISIBLE | style, x, y, width, height,
-                dialog, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
-        };
-        const std::wstring hint = std::wstring(L"Leave blank to use the default: ") + kDefaultNdiGroups +
-            L". Include Public to find public sources.";
-        if (!control(L"STATIC", L"Group names (comma-separated):", 0, 15, 15, 390, 22, 0) ||
-            !control(L"EDIT", groups->c_str(), WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-                     15, 42, 390, 26, kNdiGroupsEdit) ||
-            !control(L"STATIC", hint.c_str(), 0, 15, 80, 390, 42, 0) ||
-            !control(L"BUTTON", L"Default", WS_TABSTOP | BS_PUSHBUTTON, 15, 130, 85, 30, kNdiGroupsDefault) ||
-            !control(L"BUTTON", L"OK", WS_TABSTOP | BS_DEFPUSHBUTTON, 225, 130, 85, 30, IDOK) ||
-            !control(L"BUTTON", L"Cancel", WS_TABSTOP | BS_PUSHBUTTON, 320, 130, 85, 30, IDCANCEL)) {
-            EndDialog(dialog, -1);
-            return TRUE;
-        }
-        SendDlgItemMessageW(dialog, kNdiGroupsEdit, EM_SETLIMITTEXT, 1023, 0);
-        SetWindowPos(dialog, nullptr, 0, 0, 440, 215, SWP_NOMOVE | SWP_NOZORDER);
-        return TRUE;
-    }
-    if (message == WM_CLOSE) {
-        EndDialog(dialog, IDCANCEL);
-        return TRUE;
-    }
-    if (message == WM_COMMAND) {
-        if (LOWORD(wParam) == kNdiGroupsDefault) {
-            SetDlgItemTextW(dialog, kNdiGroupsEdit, kDefaultNdiGroups);
-            return TRUE;
-        }
-        if (LOWORD(wParam) == IDOK) {
-            auto* groups = reinterpret_cast<std::wstring*>(GetWindowLongPtrW(dialog, DWLP_USER));
-            const std::wstring value = TrimText(ControlText(GetDlgItem(dialog, kNdiGroupsEdit)));
-            if (!value.empty() && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
-                    value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr)) {
-                MessageBoxW(dialog, L"The group names contain invalid Unicode text.",
-                            kAppName, MB_OK | MB_ICONERROR);
-                return TRUE;
-            }
-            *groups = value.empty() ? std::wstring(kDefaultNdiGroups) : value;
-            EndDialog(dialog, IDOK);
-            return TRUE;
-        }
-        if (LOWORD(wParam) == IDCANCEL) {
-            EndDialog(dialog, IDCANCEL);
-            return TRUE;
-        }
-    }
-    return FALSE;
-}
-
-void ConfigureNdiGroups() {
-    std::wstring groups = g_ndiSettings.groups;
-    DialogTemplate definition;
-    definition.base.style |= DS_CENTER;
-    const INT_PTR result = DialogBoxIndirectParamW(GetModuleHandleW(nullptr), &definition.base,
-        g_window, NdiGroupsDialogProc, reinterpret_cast<LPARAM>(&groups));
-    if (result == -1) {
-        MessageBoxW(g_window, L"Could not open NDI receive group settings.", kAppName, MB_OK | MB_ICONERROR);
+void ApplyNdiGroups() {
+    std::wstring groups = TrimText(ControlText(g_groupsControl));
+    if (!groups.empty() && !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS,
+            groups.c_str(), static_cast<int>(groups.size()), nullptr, 0, nullptr, nullptr)) {
+        MessageBoxW(g_window, L"The group names contain invalid Unicode text.", kAppName, MB_OK | MB_ICONERROR);
         return;
     }
-    if (result != IDOK || groups == g_ndiSettings.groups) return;
+    if (groups.empty()) groups = kDefaultNdiGroups;
+    SetWindowTextW(g_groupsControl, groups.c_str());
+    if (groups == g_ndiSettings.groups) {
+        SetStatus(L"These NDI groups are already active.");
+        return;
+    }
     if (!RestartNdiDiscovery(g_ndiSettings.deviceIp, groups)) return;
     g_ndiSettings.groups = groups;
     try {
@@ -2120,23 +2106,6 @@ void OpenNdiDeviceWebPage() {
     }
 }
 
-void ShowNdiSettingsMenu() {
-    HMENU menu = CreatePopupMenu();
-    if (!menu) {
-        MessageBoxW(g_window, L"Could not open the NDI settings menu.", kAppName, MB_OK | MB_ICONERROR);
-        return;
-    }
-    AppendMenuW(menu, MF_STRING, kNdiMenuGroups, L"Groups settings...");
-    AppendMenuW(menu, MF_STRING, kNdiMenuDevicePage, L"NDI device settings...");
-    RECT button{};
-    GetWindowRect(g_ndiSettingsControl, &button);
-    const UINT command = static_cast<UINT>(TrackPopupMenu(menu,
-        TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
-        button.left, button.bottom, 0, g_window, nullptr));
-    DestroyMenu(menu);
-    if (command == kNdiMenuGroups) ConfigureNdiGroups();
-    else if (command == kNdiMenuDevicePage) OpenNdiDeviceWebPage();
-}
 void RefreshSources() {
     if (!g_finder || g_recording) {
         return;
@@ -2177,6 +2146,11 @@ void RefreshSources() {
     if (!changed) {
         return;
     }
+    if (selected && std::chrono::steady_clock::now() - g_lastVideo < std::chrono::seconds(5) &&
+        std::none_of(currentSources.begin(), currentSources.end(),
+                     [&](const NdiSource& source) { return source.ndiName == selected->ndiName; })) {
+        g_connectionLost = true;
+    }
 
     g_sources = std::move(currentSources);
     SendMessageW(g_sourceControl, CB_RESETCONTENT, 0, 0);
@@ -2204,6 +2178,7 @@ void RefreshSources() {
     } else {
         SetStatus(L"No NDI sources found. Check the network or enter an NDI device IP, then refresh.");
     }
+    SyncSourceList();
     UpdatePreviewSource();
 }
 
@@ -2241,6 +2216,7 @@ constexpr std::array<BitratePreset, 4> kBitratePresets{{
     {L"High (16 Mbps)", 16},
     {L"Very high (40 Mbps)", 40},
 }};
+constexpr int kBitratePresetCount = static_cast<int>(kBitratePresets.size()) + 1;
 
 std::optional<UINT32> ReadBitrateSelection(const std::wstring& text) {
     if (text.empty() || text == kAutoBitrateLabel) return std::nullopt;
@@ -2253,10 +2229,14 @@ std::optional<UINT32> ReadBitrateSelection(const std::wstring& text) {
 void UpdateCompressionControls() {
     const LRESULT format = SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0);
     const bool mp4 = !IsAviFormatIndex(format);
-    ShowWindow(g_bitrateLabel, mp4 ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_bitrateControl, mp4 ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_variableBitrateControl, mp4 ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_codecSettingsControl, format == kFormatLagarith ? SW_SHOW : SW_HIDE);
+    if (SendMessageW(g_bitrateControl, CB_GETCURSEL, 0, 0) != CB_ERR) g_customBitrate = false;
+    for (int index = 0; index <= kBitratePresetCount; ++index) {
+        EnableWindow(GetDlgItem(g_window, kSegmentControl + 20 + index), mp4 && !g_recording);
+    }
+    EnableWindow(g_customBitrateControl, mp4 && g_customBitrate && !g_recording);
+    EnableWindow(g_variableBitrateControl, mp4 && !g_recording);
+    EnableWindow(g_codecSettingsControl, format == kFormatLagarith && !g_recording);
+    InvalidateSegments();
 }
 
 FrameRate ParseFrameRate(const std::wstring& text) {
@@ -2287,8 +2267,8 @@ FrameRate ParseFrameRate(const std::wstring& text) {
 
 void UpdateFrameRateControls() {
     const bool custom = SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) == kCustomFrameRate;
-    ShowWindow(g_customFrameRateControl, custom ? SW_SHOW : SW_HIDE);
     EnableWindow(g_customFrameRateControl, custom && !g_recording);
+    InvalidateSegments();
 }
 
 std::optional<FrameRate> SelectedFrameRate() {
@@ -2347,6 +2327,7 @@ void ConfigureLagarith() {
             throw std::runtime_error("Could not read the Lagarith settings.");
         }
         g_lagarithState = std::move(state);
+        RefreshLagarithOptions();
     } catch (const std::exception& error) {
         const std::string message = error.what();
         MessageBoxW(g_window, std::wstring(message.begin(), message.end()).c_str(),
@@ -2562,24 +2543,26 @@ std::optional<double> RecordingBytesPerSecond() {
     return static_cast<double>(size) / (static_cast<double>(elapsedMs) / 1000.0);
 }
 
-std::wstring DiskSpaceInfo() {
+struct DiskStatus {
+    std::wstring root;
+    std::optional<ULONGLONG> freeBytes;
+    std::optional<ULONGLONG> totalBytes;
+    DiskSpaceLevel level = DiskSpaceLevel::Unknown;
+    std::optional<double> bytesPerSecond;
+};
+
+DiskStatus CurrentDiskStatus() {
+    DiskStatus status;
     const std::wstring folder = g_recording ? FolderOfPath(g_recordingPath) : CurrentOutputFolder();
-    const auto freeBytes = FreeBytesOnVolume(folder);
-    if (!freeBytes) return L"Free space: N/A";
-    wchar_t text[128]{};
-    swprintf_s(text, L"Free %ls %.0f GB", VolumeRoot(folder).c_str(),
-               static_cast<double>(*freeBytes) / static_cast<double>(kGigabyte));
-    std::wstring info = text;
-    switch (ClassifyDiskSpace(freeBytes)) {
-    case DiskSpaceLevel::Critical: info += L" (CRITICAL)"; break;
-    case DiskSpaceLevel::Low: info += L" (LOW)"; break;
-    default: break;
+    status.root = VolumeRoot(folder);
+    ULARGE_INTEGER freeBytes{}, totalBytes{};
+    if (GetDiskFreeSpaceExW(folder.c_str(), &freeBytes, &totalBytes, nullptr)) {
+        status.freeBytes = freeBytes.QuadPart;
+        status.totalBytes = totalBytes.QuadPart;
     }
-    if (const auto rate = RecordingBytesPerSecond(); rate && *rate > 0) {
-        swprintf_s(text, L" | About %.0f min left", static_cast<double>(*freeBytes) / *rate / 60.0);
-        info += text;
-    }
-    return info;
+    status.level = ClassifyDiskSpace(status.freeBytes);
+    status.bytesPerSecond = RecordingBytesPerSecond();
+    return status;
 }
 
 void StartRecording() {
@@ -2779,13 +2762,22 @@ void WriteLagarithDefaults() {
 
 void RestoreDefaultSettings() {
     if (g_recording) return;
-    if (MessageBoxW(g_window, L"Restore the default settings? This resets the NDI device IP, "
-                    L"NDI groups, format, bitrate, frame rate, color and Lagarith settings.",
-                    kAppName, MB_YESNO | MB_ICONQUESTION) != IDYES) {
+    const std::wstring question = std::wstring(
+        L"Restore the default settings?\n\n"
+        L"NDI device IP:\t") + kDefaultDeviceIp + L"\n"
+        L"NDI groups:\t" + kDefaultNdiGroups + L"\n"
+        L"Format:\t\tAVI (Lagarith)\n"
+        L"Bitrate:\t\tAuto, variable off\n"
+        L"Record FPS:\t15 FPS\n"
+        L"Color:\t\tMonochrome 8-bit (green channel)\n"
+        L"Lagarith:\t\tMultithreading and Suggest RGB on, mode RGB\n\n"
+        L"The save folder and file name are not changed.";
+    if (MessageBoxW(g_window, question.c_str(), kAppName, MB_YESNO | MB_ICONQUESTION) != IDYES) {
         return;
     }
     if (!RestartNdiDiscovery(kDefaultDeviceIp, kDefaultNdiGroups)) return;
     SetWindowTextW(g_discoveryIpControl, kDefaultDeviceIp);
+    SetWindowTextW(g_groupsControl, kDefaultNdiGroups);
     g_ndiSettings.deviceIp = kDefaultDeviceIp;
     g_ndiSettings.groups = kDefaultNdiGroups;
     try {
@@ -2799,6 +2791,8 @@ void RestoreDefaultSettings() {
 
     SendMessageW(g_formatControl, CB_SETCURSEL, kDefaultFormat, 0);
     UpdatePathExtension();
+    g_customBitrate = false;
+    SetWindowTextW(g_customBitrateControl, L"");
     SendMessageW(g_bitrateControl, CB_SETCURSEL, kDefaultBitrate, 0);
     SendMessageW(g_variableBitrateControl, BM_SETCHECK,
                  kDefaultVariableBitrate ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -2817,201 +2811,1518 @@ void RestoreDefaultSettings() {
         MessageBoxW(g_window, std::wstring(message.begin(), message.end()).c_str(),
                     L"Lagarith settings", MB_OK | MB_ICONWARNING);
     }
+    RefreshLagarithOptions();
+    InvalidateChrome();
     SetStatus(L"Default settings restored.");
 }
 
-void CreateControls(HWND window) {
-    // The source list is the internal source selection; it is never shown.
-    g_sourceControl = CreateWindowW(
-        WC_COMBOBOXW, L"", WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-        125, 18, 455, 240, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSourceControl)), nullptr, nullptr);
-    g_ndiSettingsControl = CreateWindowW(
-        L"BUTTON", L"NDI settings...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        475, 16, 105, 30, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kNdiSettingsControl)), nullptr, nullptr);
-    CreateWindowW(L"BUTTON", L"Refresh", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                  365, 16, 105, 30, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRefreshControl)), nullptr, nullptr);
-    CreateWindowW(L"STATIC", L"NDI device IP:", WS_CHILD | WS_VISIBLE,
-                  20, 20, 105, 24, window, nullptr, nullptr, nullptr);
-    g_discoveryIpControl = CreateWindowW(
-        L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-        125, 17, 120, 26, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kDiscoveryIpControl)), nullptr, nullptr);
-    SendMessageW(g_discoveryIpControl, EM_SETLIMITTEXT, 45, 0);
-    SetWindowTextW(g_discoveryIpControl, g_ndiSettings.deviceIp.c_str());
-    CreateWindowW(L"BUTTON", L"Apply IP", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                  250, 16, 105, 30, window,
-                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kApplyIpControl)), nullptr, nullptr);
-    CreateWindowW(L"STATIC", L"Save to:", WS_CHILD | WS_VISIBLE,
-                  20, 58, 100, 24, window, nullptr, nullptr, nullptr);
-    const std::wstring defaultOutputName = GenerateRecordingFileName() + L".avi";
-    g_pathControl = CreateWindowW(
-        L"EDIT", defaultOutputName.c_str(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-        125, 54, 345, 26, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPathControl)), nullptr, nullptr);
-    CreateWindowW(L"BUTTON", L"Browse...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                  475, 52, 105, 30, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBrowseControl)), nullptr, nullptr);
+// ---------------------------------------------------------------------------
+// Main window. An icon rail switches between pages; the header line and badge show
+// the state. Buttons and cards are drawn by the application in a dark theme.
 
-    CreateWindowW(L"STATIC", L"Format:", WS_CHILD | WS_VISIBLE,
-                  20, 148 + kRowShift, 100, 24, window, nullptr, nullptr, nullptr);
-    g_formatControl = CreateWindowW(
-        WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-        125, 144 + kRowShift, 180, 120, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFormatControl)), nullptr, nullptr);
-    SendMessageW(g_formatControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"MP4 (H.264)"));
-    SendMessageW(g_formatControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AVI (uncompressed)"));
-    SendMessageW(g_formatControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"MP4 (H.265/HEVC)"));
-    SendMessageW(g_formatControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"AVI (Lagarith)"));
-    SendMessageW(g_formatControl, CB_SETCURSEL, kDefaultFormat, 0);
-    UpdatePathExtension();
-    g_bitrateLabel = CreateWindowW(L"STATIC", L"Bitrate:", WS_CHILD | WS_VISIBLE,
-                                  320, 148 + kRowShift, 105, 24, window, nullptr, nullptr, nullptr);
-    g_bitrateControl = CreateWindowW(L"COMBOBOX", L"",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL,
-        430, 144 + kRowShift, 150, 200, window, nullptr, nullptr, nullptr);
-    SendMessageW(g_bitrateControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(kAutoBitrateLabel));
-    for (const auto& preset : kBitratePresets) {
-        SendMessageW(g_bitrateControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(preset.label));
+enum class Page { Record, Settings };
+Page g_page = Page::Record;
+
+// Option button groups. Each group writes the selection into a hidden combo box,
+// which stays the single source of truth for the recording settings.
+enum SegmentGroup { kSegmentFormat = 1, kSegmentBitrate = 2, kSegmentFrameRate = 3, kSegmentColor = 4 };
+
+constexpr COLORREF kWindowColor = RGB(10, 10, 10);
+constexpr COLORREF kRailColor = RGB(46, 46, 46);
+constexpr COLORREF kRailSelectedColor = RGB(26, 26, 26);
+constexpr COLORREF kHeaderColor = RGB(58, 58, 58);
+constexpr COLORREF kCardColor = RGB(28, 28, 28);
+constexpr COLORREF kFieldColor = RGB(17, 17, 17);
+constexpr COLORREF kFieldBorderColor = RGB(51, 51, 51);
+constexpr COLORREF kTextColor = RGB(230, 230, 230);
+constexpr COLORREF kMutedColor = RGB(153, 153, 153);
+constexpr COLORREF kDimColor = RGB(102, 102, 102);
+constexpr COLORREF kGreenColor = RGB(30, 200, 90);
+constexpr COLORREF kRedColor = RGB(198, 40, 40);
+constexpr COLORREF kCyanColor = RGB(79, 195, 247);
+constexpr COLORREF kAmberColor = RGB(255, 179, 0);
+constexpr COLORREF kOrangeColor = RGB(230, 81, 0);
+constexpr COLORREF kButtonColor = RGB(58, 58, 58);
+constexpr COLORREF kSelectedColor = RGB(15, 58, 71);
+constexpr COLORREF kSelectedTextColor = RGB(159, 220, 240);
+constexpr COLORREF kBarsColor = RGB(20, 20, 20);
+constexpr COLORREF kStatusColor = RGB(18, 18, 18);
+constexpr COLORREF kMaskColor = RGB(123, 123, 123);
+
+constexpr int kRailWidth = 92;
+constexpr int kRailButtonWidth = 80;
+constexpr int kRailButtonHeight = 78;
+constexpr double kRailIconScale = 1.6;
+constexpr int kHeaderHeight = 40;
+constexpr int kAccentHeight = 2;
+constexpr int kStatusHeight = 30;
+constexpr int kBarsHeight = 46;
+constexpr int kMargin = 22;
+constexpr int kSplitterWidth = 10;
+constexpr int kMinSideWidth = 220;
+constexpr int kMaxSideWidth = 560;
+
+struct UiFonts {
+    HFONT normal = nullptr;
+    HFONT note = nullptr;
+    HFONT bold = nullptr;
+    HFONT caption = nullptr;
+    HFONT title = nullptr;
+    HFONT timer = nullptr;
+    HFONT rail = nullptr;
+    HFONT railIcon = nullptr;
+    HFONT value = nullptr;
+};
+UiFonts g_fonts;
+
+HFONT MakeFont(int height, int weight) {
+    return CreateFontW(-height, 0, 0, 0, weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                       DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+}
+
+void CreateUiFonts() {
+    if (g_fonts.normal) return;
+    g_fonts.normal = MakeFont(14, FW_NORMAL);
+    g_fonts.note = MakeFont(12, FW_NORMAL);
+    g_fonts.bold = MakeFont(14, FW_SEMIBOLD);
+    g_fonts.caption = MakeFont(12, FW_SEMIBOLD);
+    g_fonts.title = MakeFont(19, FW_SEMIBOLD);
+    g_fonts.timer = MakeFont(52, FW_LIGHT);
+    g_fonts.rail = MakeFont(14, FW_SEMIBOLD);
+    g_fonts.railIcon = MakeFont(22, FW_SEMIBOLD);
+    g_fonts.value = MakeFont(24, FW_LIGHT);
+}
+
+HBRUSH SolidBrush(COLORREF color) {
+    static std::unordered_map<COLORREF, HBRUSH> brushes;
+    HBRUSH& brush = brushes[color];
+    if (!brush) brush = CreateSolidBrush(color);
+    return brush;
+}
+
+void FillColor(HDC dc, const RECT& rect, COLORREF color) {
+    FillRect(dc, &rect, SolidBrush(color));
+}
+
+void FrameColor(HDC dc, const RECT& rect, COLORREF color, int width = 1) {
+    for (int i = 0; i < width; ++i) {
+        const RECT inner{rect.left + i, rect.top + i, rect.right - i, rect.bottom - i};
+        FrameRect(dc, &inner, SolidBrush(color));
     }
-    SendMessageW(g_bitrateControl, CB_SETCURSEL, kDefaultBitrate, 0);
-    g_variableBitrateControl = CreateWindowW(L"BUTTON", L"Variable",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 586, 146 + kRowShift, 90, 24, window,
-        nullptr, nullptr, nullptr);
-    SendMessageW(g_variableBitrateControl, BM_SETCHECK,
-                 kDefaultVariableBitrate ? BST_CHECKED : BST_UNCHECKED, 0);
-    g_codecSettingsControl = CreateWindowW(L"BUTTON", L"Codec settings...",
-        WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, 320, 142 + kRowShift, 160, 30, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kCodecSettingsControl)), nullptr, nullptr);
+}
+
+void DrawTextIn(HDC dc, const std::wstring& text, RECT rect, HFONT font, COLORREF color, UINT format) {
+    const HGDIOBJ oldFont = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, color);
+    DrawTextW(dc, text.c_str(), static_cast<int>(text.size()), &rect, format | DT_NOPREFIX);
+    SelectObject(dc, oldFont);
+}
+
+int TextWidth(HFONT font, const std::wstring& text) {
+    HDC dc = GetDC(nullptr);
+    const HGDIOBJ oldFont = SelectObject(dc, font);
+    SIZE size{};
+    GetTextExtentPoint32W(dc, text.c_str(), static_cast<int>(text.size()), &size);
+    SelectObject(dc, oldFont);
+    ReleaseDC(nullptr, dc);
+    return size.cx;
+}
+
+void FillEllipse(HDC dc, int left, int top, int right, int bottom, COLORREF color) {
+    const HGDIOBJ oldBrush = SelectObject(dc, SolidBrush(color));
+    const HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, left, top, right + 1, bottom + 1);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+}
+
+enum class ButtonKind { Normal, Primary, Ghost, Danger, Rail, Segment, Record, Check, SourcePicker };
+
+struct ButtonStyle {
+    ButtonKind kind = ButtonKind::Normal;
+    int group = 0;
+    int index = 0;
+};
+
+struct UiCard {
+    RECT rect{};
+    std::wstring title;
+    std::wstring hint;
+};
+
+struct UiLabel {
+    RECT rect{};
+    std::wstring text;
+    HFONT font = nullptr;
+    COLORREF color = 0;
+    UINT format = 0;
+};
+
+// Areas computed by LayoutControls and drawn by PaintMainWindow.
+struct UiLayout {
+    RECT rail{};
+    RECT header{};
+    RECT status{};
+    RECT bars{};
+    std::vector<UiCard> cards;
+    std::vector<UiLabel> labels;
+    std::vector<std::pair<HWND, RECT>> fields;
+    RECT previewFrame{};
+    RECT splitter{};
+    bool splitterVisible = false;
+    RECT fileLabel{};
+    RECT summary{};
+    RECT zoomLabel{};
+    RECT sourceHint{};
+    RECT sourceInfo{};
+};
+
+struct LagarithOptions {
+    bool installed = false;
+    bool configured = false;
+    bool nullFrames = false;
+    bool suggestRgb = false;
+    bool multithread = false;
+    bool noUpsample = false;
+    std::wstring mode;
+};
+
+std::unordered_map<HWND, ButtonStyle> g_buttonStyles;
+std::unordered_map<HWND, COLORREF> g_backgrounds;
+std::vector<HWND> g_pageControls;
+std::vector<HWND> g_edits;
+std::vector<HWND> g_segmentControls;
+// Set once CreateControls has made every control, so LayoutControls can place them.
+bool g_controlsReady = false;
+std::array<std::vector<HWND>, 5> g_segments;
+std::array<HWND, kRailPages + 1> g_railControls{};
+WNDPROC g_buttonProcedure = nullptr;
+UiLayout g_layout;
+int g_sideWidth = 300;
+bool g_sideCollapsed = false;
+bool g_draggingSplitter = false;
+SystemLoad g_systemLoad;
+DiskStatus g_diskStatus;
+LagarithOptions g_lagarithOptions;
+
+void InvalidateChrome() {
+    if (g_window) InvalidateRect(g_window, nullptr, FALSE);
+}
+
+void InvalidateZoomLabel() {
+    if (g_window) InvalidateRect(g_window, &g_layout.zoomLabel, FALSE);
+}
+
+void InvalidateSegments() {
+    for (HWND segment : g_segmentControls) InvalidateRect(segment, nullptr, FALSE);
+    InvalidateChrome();
+}
+
+bool NetworkConnectionLost();
+
+COLORREF AccentColor() {
+    if (g_recording) return kRedColor;
+    if (g_drawingPrivacyMask) return kCyanColor;
+    if (NetworkConnectionLost()) return kOrangeColor;
+    return kGreenColor;
+}
+
+std::wstring FileNameOf(const std::wstring& path) {
+    const auto slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+std::wstring FormatGigabytes(ULONGLONG bytes) {
+    wchar_t text[32]{};
+    swprintf_s(text, L"%.0f GB", static_cast<double>(bytes) / static_cast<double>(kGigabyte));
+    return text;
+}
+
+std::wstring FormatPercent(const std::optional<double>& value) {
+    if (!value) return L"N/A";
+    wchar_t text[16]{};
+    swprintf_s(text, L"%.0f%%", *value);
+    return text;
+}
+
+std::wstring FormatDuration(double seconds) {
+    const auto minutes = static_cast<long long>(std::max(0.0, seconds) / 60.0);
+    if (minutes >= 60) {
+        return L"~" + std::to_wstring(minutes / 60) + L" h " + std::to_wstring(minutes % 60) + L" m";
+    }
+    return L"~" + std::to_wstring(minutes) + L" m";
+}
+
+std::wstring FormatName() {
+    static const wchar_t* const names[] = {
+        L"MP4 (H.264)", L"AVI (uncompressed)", L"MP4 (H.265/HEVC)", L"AVI (Lagarith)"};
+    const LRESULT index = SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0);
+    return index >= 0 && index < 4 ? names[index] : L"-";
+}
+
+std::wstring FrameRateName() {
+    static const wchar_t* const names[] = {L"Same as source", L"30 FPS", L"15 FPS", L"7.5 FPS"};
+    const LRESULT index = SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0);
+    if (index == kCustomFrameRate) {
+        const std::wstring custom = TrimText(ControlText(g_customFrameRateControl));
+        return custom.empty() ? L"Custom (not set)" : custom + L" FPS";
+    }
+    return index >= 0 && index < 4 ? names[index] : L"-";
+}
+
+std::wstring ColorName() {
+    return SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == kColorMonochrome
+        ? L"Monochrome 8-bit" : L"Source color";
+}
+
+std::wstring MaskCountText() {
+    return std::to_wstring(g_privacyMasks.size()) + L" of " + std::to_wstring(kMaxPrivacyMasks);
+}
+
+std::shared_ptr<const PreviewFrame> CurrentPreviewFrame() {
+    std::lock_guard<std::mutex> lock(g_previewMutex);
+    return g_previewFrame;
+}
+
+LagarithOptions ReadLagarithOptions() {
+    LagarithOptions options;
+    if (HIC codec = ICOpen(ICTYPE_VIDEO, kLagarithFourCC, ICMODE_QUERY)) {
+        options.installed = true;
+        ICClose(codec);
+    }
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Lagarith", 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return options;
+    }
+    options.configured = true;
+    // Lagarith stores each option as a one-byte bool inside a DWORD; only the low byte is meaningful.
+    const auto flag = [&](const wchar_t* name) {
+        DWORD value = 0;
+        DWORD size = sizeof(value);
+        return RegQueryValueExW(key, name, nullptr, nullptr, reinterpret_cast<BYTE*>(&value), &size) ==
+            ERROR_SUCCESS && (value & 0xFF) != 0;
+    };
+    options.nullFrames = flag(L"NullFrames");
+    options.suggestRgb = flag(L"SuggestRGB");
+    options.multithread = flag(L"Multithread");
+    options.noUpsample = flag(L"NoUpsample");
+    wchar_t mode[32]{};
+    DWORD size = sizeof(mode) - sizeof(wchar_t);
+    DWORD type = 0;
+    if (RegQueryValueExW(key, L"Mode", nullptr, &type, reinterpret_cast<BYTE*>(mode), &size) == ERROR_SUCCESS &&
+        type == REG_SZ) {
+        options.mode = mode;
+    }
+    RegCloseKey(key);
+    return options;
+}
+
+void RefreshLagarithOptions() {
+    g_lagarithOptions = ReadLagarithOptions();
+    InvalidateChrome();
+}
+
+// True when at least one non-loopback network adapter is connected.
+bool NetworkAdapterUp() {
+    ULONG size = 16 * 1024;
+    std::vector<uint8_t> buffer(size);
+    constexpr ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG result = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr,
+                                        reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()), &size);
+    if (result == ERROR_BUFFER_OVERFLOW) {
+        buffer.resize(size);
+        result = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr,
+                                      reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()), &size);
+    }
+    if (result != ERROR_SUCCESS) return true;
+    for (auto* adapter = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()); adapter; adapter = adapter->Next) {
+        if (adapter->OperStatus == IfOperStatusUp && adapter->IfType != IF_TYPE_SOFTWARE_LOOPBACK &&
+            adapter->IfType != IF_TYPE_TUNNEL && adapter->FirstUnicastAddress) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void UpdateSystemStatus() {
+    if (g_performanceMonitor) g_systemLoad = g_performanceMonitor->Sample();
+    g_diskStatus = CurrentDiskStatus();
+    g_networkUp = NetworkAdapterUp();
+}
+
+// The network is down, or the selected source stopped sending video.
+bool NetworkConnectionLost() {
+    if (!g_networkUp || g_connectionLost) return true;
+    if (!SelectedSource()) return false;
+    std::lock_guard<std::mutex> lock(g_previewMutex);
+    if (!g_previewError.empty()) return true;
+    return g_previewFrame && std::chrono::steady_clock::now() - g_previewFrame->received > std::chrono::seconds(3);
+}
+
+// Called every 250 ms: remembers when video last arrived and reports a lost or restored connection.
+void UpdateConnectionState() {
+    if (const auto frame = CurrentPreviewFrame();
+        frame && std::chrono::steady_clock::now() - frame->received < std::chrono::seconds(3)) {
+        g_lastVideo = frame->received;
+        g_connectionLost = false;
+    }
+    static bool wasLost = false;
+    const bool lost = NetworkConnectionLost();
+    if (lost != wasLost) {
+        wasLost = lost;
+        SetStatus(lost ? L"No network connection to the NDI source. Check the cable and the network."
+                       : L"Network connection restored.");
+    }
+}
+
+bool SegmentSelected(int group, int index) {
+    switch (group) {
+    case kSegmentFormat: return SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0) == index;
+    case kSegmentBitrate:
+        return g_customBitrate ? index == kBitratePresetCount
+                               : SendMessageW(g_bitrateControl, CB_GETCURSEL, 0, 0) == index;
+    case kSegmentFrameRate: return SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) == index;
+    case kSegmentColor: return SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == index;
+    default: return false;
+    }
+}
+
+void SelectSegment(int group, int index) {
+    switch (group) {
+    case kSegmentFormat:
+        SendMessageW(g_formatControl, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+        UpdatePathExtension();
+        UpdateCompressionControls();
+        break;
+    case kSegmentBitrate:
+        if (index == kBitratePresetCount) {
+            g_customBitrate = true;
+            SendMessageW(g_bitrateControl, CB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+            SetWindowTextW(g_bitrateControl, TrimText(ControlText(g_customBitrateControl)).c_str());
+            UpdateCompressionControls();
+            SetFocus(g_customBitrateControl);
+        } else {
+            g_customBitrate = false;
+            SendMessageW(g_bitrateControl, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+            UpdateCompressionControls();
+        }
+        break;
+    case kSegmentFrameRate:
+        SendMessageW(g_frameRateControl, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+        UpdateFrameRateControls();
+        if (index == kCustomFrameRate) SetFocus(g_customFrameRateControl);
+        break;
+    case kSegmentColor:
+        SendMessageW(g_colorControl, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+        g_monochromePreview = index == kColorMonochrome;
+        InvalidateRect(g_previewControl, nullptr, FALSE);
+        InvalidateSegments();
+        break;
+    default:
+        break;
+    }
+    // The bitrate row, Codec settings and the custom value fields appear only for some choices.
+    if (group != kSegmentColor && g_window) {
+        LayoutControls(g_window);
+        InvalidateChrome();
+    }
+}
+
+bool PageLocked(Page page) {
+    return g_recording && page == Page::Settings;
+}
+
+void CancelMaskDrawing() {
+    if (!g_drawingPrivacyMask) return;
+    g_drawingPrivacyMask = false;
+    g_dragPrivacyMask.reset();
+    if (GetCapture() == g_previewControl) ReleaseCapture();
+    UpdatePrivacyMaskControls();
+    InvalidateRect(g_previewControl, nullptr, FALSE);
+}
+
+void SetPage(Page page) {
+    if (PageLocked(page)) return;
+    if (page != Page::Settings) CancelMaskDrawing();
+    g_page = page;
+    if (page == Page::Settings) RefreshLagarithOptions();
+    LayoutControls(g_window);
+    for (HWND rail : g_railControls) InvalidateRect(rail, nullptr, FALSE);
+    InvalidateChrome();
+}
+
+void EnableRecordingControls(bool enabled) {
+    for (HWND control : {g_sourceListControl, GetDlgItem(g_window, kRefreshControl), g_discoveryIpControl,
+                         GetDlgItem(g_window, kApplyIpControl), g_groupsControl,
+                         GetDlgItem(g_window, kApplyGroupsControl), GetDlgItem(g_window, kDefaultGroupsControl),
+                         g_pathControl, GetDlgItem(g_window, kBrowseControl),
+                         GetDlgItem(g_window, kDefaultSettingsControl)}) {
+        EnableWindow(control, enabled);
+    }
+    for (HWND segment : g_segmentControls) EnableWindow(segment, enabled);
+    EnableWindow(g_railControls[static_cast<size_t>(Page::Settings)], enabled);
+    if (PageLocked(g_page)) {
+        CancelMaskDrawing();
+        g_page = Page::Record;
+        LayoutControls(g_window);
+    }
     UpdateCompressionControls();
-
-    CreateWindowW(L"STATIC", L"Record FPS:", WS_CHILD | WS_VISIBLE,
-                  20, 193 + kRowShift, 100, 24, window, nullptr, nullptr, nullptr);
-    g_frameRateControl = CreateWindowW(
-        WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-        125, 189 + kRowShift, 180, 160, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kFrameRateControl)), nullptr, nullptr);
-    for (const wchar_t* choice : {L"Same as source", L"30 FPS", L"15 FPS", L"7.5 FPS", L"Custom FPS"}) {
-        SendMessageW(g_frameRateControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice));
-    }
-    SendMessageW(g_frameRateControl, CB_SETCURSEL, kDefaultFrameRate, 0);
-    g_customFrameRateControl = CreateWindowW(L"EDIT", kDefaultCustomFrameRate,
-        WS_CHILD | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL,
-        320, 189 + kRowShift, 200, 26, window, nullptr, nullptr, nullptr);
-    SendMessageW(g_customFrameRateControl, EM_SETLIMITTEXT, 16, 0);
-    SendMessageW(g_customFrameRateControl, EM_SETCUEBANNER, FALSE,
-                 reinterpret_cast<LPARAM>(L"1-85 FPS (e.g. 29.97)"));
     UpdateFrameRateControls();
+    UpdatePrivacyMaskControls();
+    for (HWND rail : g_railControls) InvalidateRect(rail, nullptr, FALSE);
+    InvalidateRect(g_recordControl, nullptr, FALSE);
+    InvalidateChrome();
+}
 
-    CreateWindowW(L"STATIC", L"Color:", WS_CHILD | WS_VISIBLE,
-                  20, 238 + kRowShift, 100, 24, window, nullptr, nullptr, nullptr);
-    g_colorControl = CreateWindowW(
-        WC_COMBOBOXW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST,
-        125, 234 + kRowShift, 260, 120, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kColorControl)), nullptr, nullptr);
-    SendMessageW(g_colorControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Source color"));
-    SendMessageW(g_colorControl, CB_ADDSTRING, 0,
-                 reinterpret_cast<LPARAM>(L"Monochrome 8-bit (green channel)"));
-    SendMessageW(g_colorControl, CB_SETCURSEL, kDefaultColor, 0);
-    CreateWindowW(L"BUTTON", L"User guide", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                  0, 232 + kRowShift, 105, 30, window,
-                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kHelpControl)), nullptr, nullptr);
+void SyncSourceList() {
+    if (!g_sourceListControl) return;
+    InvalidateRect(g_sourceListControl, nullptr, FALSE);
+    InvalidateChrome();
+}
 
-    g_recordControl = CreateWindowW(
-        L"BUTTON", L"Start recording", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-        20, 286 + kRowShift, 180, 38, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRecordControl)), nullptr, nullptr);
-    g_timerControl = CreateWindowW(
-        L"STATIC", L"Recording time: 00:00:00", WS_CHILD | WS_VISIBLE,
-        215, 297 + kRowShift, 240, 24, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kTimerControl)), nullptr, nullptr);
-    g_privacyMaskControl = CreateWindowW(
-        L"BUTTON", L"Draw mask (0/5)", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        20, 346, 145, 30, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPrivacyMaskControl)), nullptr, nullptr);
-    g_clearPrivacyMasksControl = CreateWindowW(
-        L"BUTTON", L"Clear masks", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON | WS_DISABLED,
-        175, 346, 105, 30, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kClearPrivacyMasksControl)), nullptr, nullptr);
-    CreateWindowW(
-        L"BUTTON", L"Zoom in", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        290, 346, 85, 30, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kZoomInPreviewControl)), nullptr, nullptr);
-    CreateWindowW(
-        L"BUTTON", L"Zoom out", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        380, 346, 85, 30, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kZoomOutPreviewControl)), nullptr, nullptr);
-    CreateWindowW(
-        L"BUTTON", L"Fit", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-        470, 346, 60, 30, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kZoomFitPreviewControl)), nullptr, nullptr);
-    g_statusControl = CreateWindowW(
-        L"STATIC", L"Searching for NDI sources...",
-        WS_CHILD | WS_VISIBLE | SS_LEFT,
-        20, 380, 560, 34, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kStatusControl)), nullptr, nullptr);
-    g_previewControl = CreateWindowExW(
-        WS_EX_CLIENTEDGE, kPreviewClass, L"", WS_CHILD | WS_VISIBLE,
-        20, 424, 560, 226, window, nullptr, GetModuleHandleW(nullptr), nullptr);
-    g_streamInfoControl = CreateWindowW(
-        L"STATIC", L"Video: unavailable", WS_CHILD | WS_VISIBLE,
-        20, 0, 560, 20, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kStreamInfoControl)), nullptr, nullptr);
-    g_addressInfoControl = CreateWindowW(
-        L"STATIC", L"Source IP: unavailable", WS_CHILD | WS_VISIBLE,
-        20, 0, 560, 20, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kAddressInfoControl)), nullptr, nullptr);
-    g_performanceInfoControl = CreateWindowW(
-        L"STATIC", L"System: CPU N/A | Memory N/A | Disk active N/A | GPU busiest engine N/A",
-        WS_CHILD | WS_VISIBLE, 20, 0, 560, 20, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPerformanceInfoControl)), nullptr, nullptr);
-    g_diskInfoControl = CreateWindowW(
-        L"STATIC", L"", WS_CHILD | WS_VISIBLE, 20, 0, 560, 20, window,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kDiskInfoControl)), nullptr, nullptr);
-    CreateWindowW(L"BUTTON", L"Default settings", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                  475, 286 + kRowShift, 105, 30, window,
-                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(kDefaultSettingsControl)), nullptr, nullptr);
+// The Source card shows only the selected source; its button opens a menu of all discovered sources.
+void ChooseSource() {
+    if (g_sources.empty()) {
+        SetStatus(L"No NDI sources found yet. Check the NDI device IP and groups, then click Refresh.");
+        return;
+    }
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    const LRESULT current = SendMessageW(g_sourceControl, CB_GETCURSEL, 0, 0);
+    for (size_t i = 0; i < g_sources.size(); ++i) {
+        const std::wstring ip = NumericSourceAddress(g_sources[i].address);
+        const std::wstring text = g_sources[i].name + (ip.empty() ? L"" : L"\t" + ip);
+        AppendMenuW(menu, MF_STRING | (static_cast<LRESULT>(i) == current ? MF_CHECKED : 0),
+                    static_cast<UINT_PTR>(i + 1), text.c_str());
+    }
+    RECT button{};
+    GetWindowRect(g_sourceListControl, &button);
+    const UINT command = static_cast<UINT>(TrackPopupMenu(menu,
+        TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
+        button.left, button.bottom, 0, g_window, nullptr));
+    DestroyMenu(menu);
+    if (command == 0 || command > g_sources.size()) return;
+    SendMessageW(g_sourceControl, CB_SETCURSEL, static_cast<WPARAM>(command - 1), 0);
+    UpdatePreviewSource();
+    SyncSourceList();
+}
+
+void OpenOutputFolder() {
+    const std::wstring path = TrimText(ControlText(g_pathControl));
+    wchar_t folder[MAX_PATH]{};
+    if (!GetFullPathNameW(FolderOfPath(path).c_str(), MAX_PATH, folder, nullptr)) {
+        MessageBoxW(g_window, L"The output folder is not valid.", kAppName, MB_OK | MB_ICONERROR);
+        return;
+    }
+    const DWORD attributes = GetFileAttributesW(folder);
+    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        MessageBoxW(g_window, (std::wstring(L"The folder does not exist yet:\n") + folder).c_str(),
+                    kAppName, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    // Select the last recording when it is in this folder, otherwise just open the folder.
+    std::wstring folderText = folder;
+    if (!folderText.empty() && folderText.back() != L'\\') folderText += L'\\';
+    std::wstring arguments = L"\"" + folderText + L"\"";
+    wchar_t recording[MAX_PATH]{};
+    if (!g_recordingPath.empty() && GetFullPathNameW(g_recordingPath.c_str(), MAX_PATH, recording, nullptr) &&
+        GetFileAttributesW(recording) != INVALID_FILE_ATTRIBUTES &&
+        lstrcmpiW(FolderOfPath(recording).c_str(), folderText.c_str()) == 0) {
+        arguments = L"/select,\"" + std::wstring(recording) + L"\"";
+    }
+    const auto result = reinterpret_cast<INT_PTR>(
+        ShellExecuteW(g_window, L"open", L"explorer.exe", arguments.c_str(), nullptr, SW_SHOWNORMAL));
+    if (result <= 32) {
+        MessageBoxW(g_window, L"Could not open the folder in Windows Explorer.", kAppName, MB_OK | MB_ICONERROR);
+    }
+}
+
+void EnableDarkTitleBar(HWND window) {
+    const BOOL dark = TRUE;
+    // DWMWA_USE_IMMERSIVE_DARK_MODE is 20 on Windows 10 20H1 and later, and 19 on earlier builds.
+    if (FAILED(DwmSetWindowAttribute(window, 20, &dark, sizeof(dark)))) {
+        DwmSetWindowAttribute(window, 19, &dark, sizeof(dark));
+    }
+}
+
+LRESULT CALLBACK CheckProcedure(HWND button, UINT message, WPARAM wParam, LPARAM lParam) {
+    // Owner-drawn buttons have no check state of their own, so keep it here.
+    if (message == BM_GETCHECK) return GetWindowLongPtrW(button, GWLP_USERDATA) ? BST_CHECKED : BST_UNCHECKED;
+    if (message == BM_SETCHECK) {
+        SetWindowLongPtrW(button, GWLP_USERDATA, wParam == BST_CHECKED ? 1 : 0);
+        InvalidateRect(button, nullptr, FALSE);
+        return 0;
+    }
+    return CallWindowProcW(g_buttonProcedure, button, message, wParam, lParam);
+}
+
+HMENU ControlId(int id) {
+    return reinterpret_cast<HMENU>(static_cast<INT_PTR>(id));
+}
+
+HWND CreateUiButton(HWND window, const wchar_t* text, int id, ButtonKind kind, COLORREF background,
+                    bool pageControl = true, int group = 0, int index = 0) {
+    const HWND button = CreateWindowW(L"BUTTON", text,
+        WS_CHILD | WS_TABSTOP | BS_OWNERDRAW | (pageControl ? 0 : WS_VISIBLE),
+        0, 0, 0, 0, window, ControlId(id), GetModuleHandleW(nullptr), nullptr);
+    g_buttonStyles[button] = ButtonStyle{kind, group, index};
+    g_backgrounds[button] = background;
+    if (pageControl) g_pageControls.push_back(button);
+    return button;
+}
+
+HWND CreateUiEdit(HWND window, const wchar_t* text, int id, int limit) {
+    const HWND edit = CreateWindowW(L"EDIT", text, WS_CHILD | WS_TABSTOP | ES_AUTOHSCROLL,
+        0, 0, 0, 0, window, ControlId(id), GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(g_fonts.normal), FALSE);
+    if (limit > 0) SendMessageW(edit, EM_SETLIMITTEXT, static_cast<WPARAM>(limit), 0);
+    g_edits.push_back(edit);
+    g_pageControls.push_back(edit);
+    return edit;
+}
+
+HWND CreateUiStatic(HWND window, const wchar_t* text, int id, HFONT font, COLORREF background,
+                    DWORD style, bool pageControl = true) {
+    const HWND label = CreateWindowW(L"STATIC", text,
+        WS_CHILD | SS_NOPREFIX | style | (pageControl ? 0 : WS_VISIBLE),
+        0, 0, 0, 0, window, ControlId(id), GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
+    g_backgrounds[label] = background;
+    if (pageControl) g_pageControls.push_back(label);
+    return label;
+}
+
+HWND CreateStateCombo(HWND window, int id, DWORD style, std::initializer_list<const wchar_t*> items, int selection) {
+    const HWND combo = CreateWindowW(WC_COMBOBOXW, L"", WS_CHILD | WS_VSCROLL | style,
+        0, 0, 10, 200, window, ControlId(id), GetModuleHandleW(nullptr), nullptr);
+    for (const wchar_t* item : items) SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item));
+    SendMessageW(combo, CB_SETCURSEL, static_cast<WPARAM>(selection), 0);
+    return combo;
+}
+
+void CreateSegments(HWND window, int group, std::initializer_list<std::pair<const wchar_t*, int>> items) {
+    for (const auto& item : items) {
+        const HWND segment = CreateUiButton(window, item.first, kSegmentControl + group * 10 + item.second,
+                                            ButtonKind::Segment, kCardColor, true, group, item.second);
+        g_segments[static_cast<size_t>(group)].push_back(segment);
+        g_segmentControls.push_back(segment);
+    }
+}
+
+void CreateControls(HWND window) {
+    CreateUiFonts();
+    g_buttonStyles.clear();
+    g_backgrounds.clear();
+    g_pageControls.clear();
+    g_edits.clear();
+    g_segmentControls.clear();
+    for (auto& group : g_segments) group.clear();
+
+    // Hidden selections: the option buttons and the source list read and write these.
+    g_sourceControl = CreateStateCombo(window, kSourceControl, CBS_DROPDOWNLIST, {}, -1);
+    g_formatControl = CreateStateCombo(window, kFormatControl, CBS_DROPDOWNLIST,
+        {L"MP4 (H.264)", L"AVI (uncompressed)", L"MP4 (H.265/HEVC)", L"AVI (Lagarith)"}, kDefaultFormat);
+    g_bitrateControl = CreateStateCombo(window, kBitrateControl, CBS_DROPDOWN | CBS_AUTOHSCROLL,
+        {kAutoBitrateLabel, kBitratePresets[0].label, kBitratePresets[1].label, kBitratePresets[2].label,
+         kBitratePresets[3].label}, kDefaultBitrate);
+    g_frameRateControl = CreateStateCombo(window, kFrameRateControl, CBS_DROPDOWNLIST,
+        {L"Same as source", L"30 FPS", L"15 FPS", L"7.5 FPS", L"Custom FPS"}, kDefaultFrameRate);
+    g_colorControl = CreateStateCombo(window, kColorControl, CBS_DROPDOWNLIST,
+        {L"Source color", L"Monochrome 8-bit (green channel)"}, kDefaultColor);
+
+    const wchar_t* const railLabels[] = {L"Record", L"Settings"};
+    for (int i = 0; i < kRailPages; ++i) {
+        g_railControls[static_cast<size_t>(i)] = CreateUiButton(
+            window, railLabels[i], kRailControl + i, ButtonKind::Rail, kRailColor, false, 0, i);
+    }
+    g_railControls[kRailPages] = CreateUiButton(
+        window, L"Help", kHelpControl, ButtonKind::Rail, kRailColor, false, 0, kRailPages);
+    g_statusControl = CreateUiStatic(window, L"Searching for NDI sources...", kStatusControl, g_fonts.normal,
+                                     kStatusColor, SS_LEFT | SS_ENDELLIPSIS, false);
+
+    // Record page
+    g_previewControl = CreateWindowExW(0, kPreviewClass, L"", WS_CHILD, 0, 0, 0, 0, window, nullptr,
+                                       GetModuleHandleW(nullptr), nullptr);
+    g_pageControls.push_back(g_previewControl);
+    g_timerControl = CreateUiStatic(window, L"00:00:00", kTimerControl, g_fonts.timer, kWindowColor, SS_CENTER);
+    g_recordControl = CreateUiButton(window, L"Start recording", kRecordControl, ButtonKind::Record, kWindowColor);
+
+    // Source page
+    g_discoveryIpControl = CreateUiEdit(window, g_ndiSettings.deviceIp.c_str(), kDiscoveryIpControl, 45);
+    CreateUiButton(window, L"Apply IP", kApplyIpControl, ButtonKind::Normal, kCardColor);
+    g_groupsControl = CreateUiEdit(window, g_ndiSettings.groups.c_str(), kGroupsControl, 1023);
+    CreateUiButton(window, L"Apply", kApplyGroupsControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Default", kDefaultGroupsControl, ButtonKind::Ghost, kCardColor);
+    g_sourceListControl = CreateUiButton(window, L"", kSourceListControl, ButtonKind::SourcePicker, kCardColor);
+    CreateUiButton(window, L"Refresh", kRefreshControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Device web page", kDevicePageControl, ButtonKind::Normal, kCardColor);
+    g_streamInfoControl = CreateUiStatic(window, L"Video: unavailable", kStreamInfoControl, g_fonts.normal,
+                                         kCardColor, SS_LEFT | SS_ENDELLIPSIS);
+    g_addressInfoControl = CreateUiStatic(window, L"Source IP: unavailable", kAddressInfoControl, g_fonts.normal,
+                                          kCardColor, SS_LEFT | SS_ENDELLIPSIS);
+
+    // Output page
+    g_pathControl = CreateUiEdit(window, (GenerateRecordingFileName() + L".avi").c_str(), kPathControl, 0);
+    CreateUiButton(window, L"Browse...", kBrowseControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Open folder", kOpenFolderControl, ButtonKind::Normal, kCardColor);
+    CreateSegments(window, kSegmentFormat, {{L"Lagarith", kFormatLagarith}, {L"AVI", kFormatAvi},
+                                            {L"H.264", 0}, {L"HEVC", kFormatHevc}});
+    CreateSegments(window, kSegmentBitrate, {{L"Auto", 0}, {L"4", 1}, {L"8", 2}, {L"16", 3}, {L"40", 4},
+                                             {L"Custom", kBitratePresetCount}});
+    g_customBitrateControl = CreateUiEdit(window, L"", kCustomBitrateControl, 4);
+    g_variableBitrateControl = CreateUiButton(window, L"Variable", kVariableBitrateControl,
+                                              ButtonKind::Check, kCardColor);
+    g_buttonProcedure = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+        g_variableBitrateControl, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CheckProcedure)));
+    SendMessageW(g_variableBitrateControl, BM_SETCHECK, kDefaultVariableBitrate ? BST_CHECKED : BST_UNCHECKED, 0);
+    g_codecSettingsControl = CreateUiButton(window, L"Codec settings...", kCodecSettingsControl,
+                                            ButtonKind::Normal, kCardColor);
+    CreateSegments(window, kSegmentFrameRate, {{L"Source", 0}, {L"30", 1}, {L"15", 2}, {L"7.5", 3},
+                                               {L"Custom", kCustomFrameRate}});
+    g_customFrameRateControl = CreateUiEdit(window, kDefaultCustomFrameRate, kCustomFrameRateControl, 16);
+    CreateSegments(window, kSegmentColor, {{L"Source", 0}, {L"Monochrome", kColorMonochrome}});
+    CreateUiButton(window, L"Default settings", kDefaultSettingsControl, ButtonKind::Ghost, kWindowColor);
+
+    // Preview tools on the Settings page
+    g_privacyMaskControl = CreateUiButton(window, L"Draw mask", kPrivacyMaskControl, ButtonKind::Normal, kCardColor);
+    g_clearPrivacyMasksControl = CreateUiButton(window, L"Clear masks", kClearPrivacyMasksControl,
+                                                ButtonKind::Danger, kCardColor);
+    CreateUiButton(window, L"\u2212", kZoomOutPreviewControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"+", kZoomInPreviewControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Fit", kZoomFitPreviewControl, ButtonKind::Normal, kCardColor);
+
+    g_controlsReady = true;
+    UpdatePathExtension();
+    UpdateCompressionControls();
+    UpdateFrameRateControls();
+    RefreshLagarithOptions();
+    UpdatePrivacyMaskControls();
+}
+
+int SideWidth(int available) {
+    if (g_sideCollapsed) return 0;
+    const int maximum = std::max(kMinSideWidth, std::min(kMaxSideWidth, available - 360));
+    return std::clamp(g_sideWidth, kMinSideWidth, maximum);
 }
 
 void LayoutControls(HWND window) {
+    if (!window || !g_controlsReady) return;
     RECT client{};
     GetClientRect(window, &client);
-    const int width = std::max(client.right - 20, 251L);
-    MoveWindow(g_sourceControl, 125, 18, width - 240, 240, TRUE);
-    MoveWindow(g_discoveryIpControl, 125, 17, std::max(width - 465, 120), 26, TRUE);
-    MoveWindow(GetDlgItem(window, kApplyIpControl), width - 330, 16, 105, 30, TRUE);
-    MoveWindow(GetDlgItem(window, kRefreshControl), width - 215, 16, 105, 30, TRUE);
-    MoveWindow(g_ndiSettingsControl, width - 105, 16, 105, 30, TRUE);
-    MoveWindow(g_pathControl, 125, 54, width - 250, 26, TRUE);
-    MoveWindow(GetDlgItem(window, kBrowseControl), width - 105, 52, 105, 30, TRUE);
-    MoveWindow(GetDlgItem(window, kHelpControl), width - 105, 232 + kRowShift, 105, 30, TRUE);
-    const int infoTop = std::max(static_cast<int>(client.bottom) - 100, 391 + kRowShift);
-    MoveWindow(g_privacyMaskControl, 20, 346 + kRowShift, 145, 30, TRUE);
-    MoveWindow(g_clearPrivacyMasksControl, 175, 346 + kRowShift, 105, 30, TRUE);
-    MoveWindow(GetDlgItem(window, kZoomInPreviewControl), 290, 346 + kRowShift, 85, 30, TRUE);
-    MoveWindow(GetDlgItem(window, kZoomOutPreviewControl), 380, 346 + kRowShift, 85, 30, TRUE);
-    MoveWindow(GetDlgItem(window, kZoomFitPreviewControl), 470, 346 + kRowShift, 60, 30, TRUE);
-    MoveWindow(g_statusControl, 20, 380 + kRowShift, width - 20, 34, TRUE);
-    MoveWindow(g_previewControl, 20, 424 + kRowShift, width - 20, std::max(infoTop - (432 + kRowShift), 1), TRUE);
-    MoveWindow(g_streamInfoControl, 20, infoTop, width - 20, 20, TRUE);
-    MoveWindow(g_addressInfoControl, 20, infoTop + 22, width - 20, 20, TRUE);
-    MoveWindow(g_performanceInfoControl, 20, infoTop + 44, width - 20, 20, TRUE);
-    MoveWindow(g_diskInfoControl, 20, infoTop + 66, width - 20, 20, TRUE);
-    MoveWindow(GetDlgItem(window, kDefaultSettingsControl), width - 105, 286 + kRowShift, 105, 30, TRUE);
+    UiLayout layout;
+    layout.rail = {0, 0, kRailWidth, client.bottom};
+    layout.header = {kRailWidth, 0, client.right, kHeaderHeight};
+    layout.bars = {kRailWidth, client.bottom - kBarsHeight, client.right, client.bottom};
+    layout.status = {kRailWidth, layout.bars.top - kStatusHeight, client.right, layout.bars.top};
+    const int left = kRailWidth + kMargin;
+    const int right = std::max(static_cast<int>(client.right) - kMargin, left + 400);
+    const int top = kHeaderHeight + kAccentHeight + 34;
+    const int cardsTop = 112;
+    const int bottom = std::max(static_cast<int>(layout.status.top) - 12, cardsTop + 200);
+
+    std::vector<HWND> visible;
+    const auto place = [&](HWND control, RECT rect) {
+        MoveWindow(control, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, TRUE);
+        visible.push_back(control);
+    };
+    const auto button = [&](int id, RECT rect) { place(GetDlgItem(window, id), rect); };
+    const auto field = [&](HWND edit, RECT box) {
+        layout.fields.push_back({edit, box});
+        const int height = 18;
+        const int y = box.top + (box.bottom - box.top - height) / 2;
+        place(edit, {box.left + 9, y, box.right - 9, y + height});
+    };
+    const auto label = [&](const std::wstring& text, RECT rect, HFONT font, COLORREF color,
+                           UINT format = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS) {
+        layout.labels.push_back({rect, text, font, color, format});
+    };
+    const auto card = [&](RECT rect, const std::wstring& title, const std::wstring& hint = L"") {
+        layout.cards.push_back({rect, title, hint});
+        return rect;
+    };
+    const auto pageTitle = [&](const std::wstring& title, const std::wstring& subtitle) {
+        const int width = TextWidth(g_fonts.title, title);
+        label(title, {left, 76, left + width + 4, 104}, g_fonts.title, RGB(255, 255, 255));
+        label(subtitle, {left + width + 16, 78, right, 104}, g_fonts.note, kMutedColor);
+    };
+    const auto segments = [&](int group, RECT rect) {
+        const auto& items = g_segments[static_cast<size_t>(group)];
+        const int count = static_cast<int>(items.size());
+        for (int i = 0; i < count; ++i) {
+            const int x0 = rect.left + (rect.right - rect.left) * i / count;
+            const int x1 = rect.left + (rect.right - rect.left) * (i + 1) / count;
+            place(items[static_cast<size_t>(i)], {x0, rect.top, x1 + (i + 1 < count ? 1 : 0), rect.bottom});
+        }
+    };
+
+    for (int i = 0; i < kRailPages; ++i) {
+        MoveWindow(g_railControls[static_cast<size_t>(i)], (kRailWidth - kRailButtonWidth) / 2,
+                   8 + i * (kRailButtonHeight + 6), kRailButtonWidth, kRailButtonHeight, TRUE);
+    }
+    MoveWindow(g_railControls[kRailPages], (kRailWidth - kRailButtonWidth) / 2,
+               client.bottom - kRailButtonHeight - 8, kRailButtonWidth, kRailButtonHeight, TRUE);
+    MoveWindow(g_statusControl, layout.status.left + kMargin + 26, layout.status.top + 7,
+               layout.status.right - layout.status.left - 2 * kMargin - 26, kStatusHeight - 12, TRUE);
+
+    switch (g_page) {
+    case Page::Record: {
+        const int side = SideWidth(right - left);
+        const int sideGap = side ? 8 : 0;
+        layout.splitterVisible = true;
+        layout.splitter = {right - side - sideGap - kSplitterWidth, top, right - side - sideGap, bottom};
+        layout.previewFrame = {left, top, layout.splitter.left - 6, bottom};
+        place(g_previewControl, {layout.previewFrame.left + 2, layout.previewFrame.top + 2,
+                                 layout.previewFrame.right - 2, layout.previewFrame.bottom - 2});
+        if (side) {
+            const RECT sideRect{right - side, top, right, bottom};
+            place(g_timerControl, {sideRect.left, top + 4, sideRect.right, top + 70});
+            layout.fileLabel = {sideRect.left, top + 72, sideRect.right, top + 92};
+            const int center = (sideRect.left + sideRect.right) / 2;
+            place(g_recordControl, {center - 85, top + 108, center + 85, top + 254});
+            layout.summary = card({sideRect.left, top + 270, sideRect.right, top + 270 + 6 * 22 + 24}, L"");
+        }
+        break;
+    }
+    case Page::Settings: {
+        // Settings uses tighter margins than the Record page, so the preview gets the space.
+        const int gap = 10;
+        const int sLeft = kRailWidth + gap;
+        const int sRight = std::max(static_cast<int>(client.right) - gap, sLeft + 700);
+        const int sTop = kHeaderHeight + kAccentHeight + 30;
+        const int sBottom = std::max(static_cast<int>(layout.status.top) - gap, sTop + 500);
+        const int leftWidth = 330;
+        const int l0 = sLeft;
+        const int l1 = sLeft + leftWidth;
+
+        // Left column: device, source, output file.
+        const RECT device = card({l0, sTop, l1, sTop + 186}, L"NDI device");
+        label(L"NDI device IP", {device.left + 16, device.top + 30, device.right - 16, device.top + 48},
+              g_fonts.note, kMutedColor);
+        const RECT ipBox{device.left + 16, device.top + 50, device.right - 16 - 84, device.top + 80};
+        field(g_discoveryIpControl, ipBox);
+        button(kApplyIpControl, {ipBox.right + 8, ipBox.top, device.right - 16, ipBox.bottom});
+        label(L"NDI groups", {device.left + 16, device.top + 86, device.right - 16, device.top + 104},
+              g_fonts.note, kMutedColor);
+        const RECT groupsBox{device.left + 16, device.top + 106, device.right - 16 - 84, device.top + 136};
+        field(g_groupsControl, groupsBox);
+        button(kApplyGroupsControl, {groupsBox.right + 8, groupsBox.top, device.right - 16, groupsBox.bottom});
+        button(kDefaultGroupsControl, {device.left + 16, device.top + 146, device.left + 96, device.top + 174});
+        label(L"Blank IP = automatic discovery only", {device.left + 106, device.top + 146, device.right - 16,
+              device.top + 174}, g_fonts.note, kMutedColor);
+
+        button(kDefaultSettingsControl, {l0, sBottom - 34, l1, sBottom});
+        const RECT save = card({l0, sBottom - 34 - gap - 122, l1, sBottom - 34 - gap}, L"Save to");
+        const RECT pathBox{save.left + 16, save.top + 34, save.right - 16 - 92, save.top + 66};
+        field(g_pathControl, pathBox);
+        button(kBrowseControl, {pathBox.right + 8, pathBox.top, save.right - 16, pathBox.bottom});
+        button(kOpenFolderControl, {save.left + 16, save.top + 76, save.left + 136, save.top + 106});
+        label(L"Shows the folder in Windows Explorer", {save.left + 146, save.top + 76, save.right - 16,
+              save.top + 106}, g_fonts.note, kMutedColor, DT_LEFT | DT_WORDBREAK);
+
+        const RECT source = card({l0, device.bottom + gap, l1, save.top - gap}, L"Source");
+        layout.sourceHint = {source.left + 16, source.top + 10, source.right - 16, source.top + 30};
+        place(g_sourceListControl, {source.left + 16, source.top + 34, source.right - 16, source.top + 68});
+        layout.sourceInfo = {source.left + 16, source.top + 76, source.right - 16, source.bottom - 50};
+        button(kRefreshControl, {source.left + 16, source.bottom - 44, source.left + 100, source.bottom - 14});
+        button(kDevicePageControl, {source.left + 108, source.bottom - 44, source.right - 16, source.bottom - 14});
+
+        // Right column: compact recording options at the bottom, preview above them.
+        const int r0 = l1 + gap;
+        const int r1 = sRight;
+        const int format = static_cast<int>(SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0));
+        const bool mp4 = !IsAviFormatIndex(format);
+        const bool customFps = SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) == kCustomFrameRate;
+        const int rows = mp4 ? 3 : 2;
+        const int rowHeight = 28;
+        const int rowGap = 8;
+        const RECT options = card({r0, sBottom - (24 + rows * rowHeight + (rows - 1) * rowGap), r1, sBottom}, L"");
+        const int keyLeft = options.left + 16;
+        const int valueLeft = options.left + 112;
+        const int extraWidth = 120;
+        const int extraLeft = options.right - 16 - extraWidth;
+        int y = options.top + 12;
+        const auto key = [&](const wchar_t* text, int x, int width) {
+            label(text, {x, y, x + width, y + rowHeight}, g_fonts.caption, RGB(138, 138, 138));
+        };
+        key(L"FORMAT", keyLeft, 92);
+        segments(kSegmentFormat, {valueLeft, y, extraLeft - 10, y + rowHeight});
+        if (format == kFormatLagarith) place(g_codecSettingsControl, {extraLeft, y, options.right - 16, y + rowHeight});
+        y += rowHeight + rowGap;
+        if (mp4) {
+            key(L"BITRATE", keyLeft, 92);
+            int segmentsRight = extraLeft - 10;
+            if (g_customBitrate) {
+                field(g_customBitrateControl, {segmentsRight - 74, y, segmentsRight, y + rowHeight});
+                segmentsRight -= 82;
+            }
+            segments(kSegmentBitrate, {valueLeft, y, segmentsRight, y + rowHeight});
+            place(g_variableBitrateControl, {extraLeft + 8, y, options.right - 16, y + rowHeight});
+            y += rowHeight + rowGap;
+        }
+        key(L"RECORD FPS", keyLeft, 92);
+        const int colorRight = options.right - 16;
+        const int colorLeft = colorRight - 240;
+        key(L"COLOR", colorLeft - 62, 56);
+        int fpsRight = colorLeft - 72;
+        if (customFps) {
+            field(g_customFrameRateControl, {fpsRight - 64, y, fpsRight, y + rowHeight});
+            fpsRight -= 72;
+        }
+        segments(kSegmentFrameRate, {valueLeft, y, fpsRight, y + rowHeight});
+        segments(kSegmentColor, {colorLeft, y, colorRight, y + rowHeight});
+
+        const RECT preview = card({r0, sTop, r1, options.top - gap}, L"Preview");
+        layout.previewFrame = {preview.left + 14, preview.top + 32, preview.right - 14, preview.bottom - 54};
+        place(g_previewControl, {layout.previewFrame.left + 1, layout.previewFrame.top + 1,
+                                 layout.previewFrame.right - 1, layout.previewFrame.bottom - 1});
+        const int toolsTop = preview.bottom - 44;
+        place(g_privacyMaskControl, {preview.left + 14, toolsTop, preview.left + 164, toolsTop + 32});
+        place(g_clearPrivacyMasksControl, {preview.left + 172, toolsTop, preview.left + 292, toolsTop + 32});
+        const int zoomRight = preview.right - 14;
+        button(kZoomFitPreviewControl, {zoomRight - 54, toolsTop, zoomRight, toolsTop + 32});
+        button(kZoomInPreviewControl, {zoomRight - 100, toolsTop, zoomRight - 62, toolsTop + 32});
+        layout.zoomLabel = {zoomRight - 162, toolsTop, zoomRight - 104, toolsTop + 32};
+        button(kZoomOutPreviewControl, {zoomRight - 204, toolsTop, zoomRight - 166, toolsTop + 32});
+        label(L"Wheel zooms \u00B7 right-drag pans \u00B7 Esc cancels drawing",
+              {preview.left + 306, toolsTop, zoomRight - 214, toolsTop + 32}, g_fonts.note, kMutedColor);
+        break;
+    }
+    }
+
+    for (HWND control : g_pageControls) {
+        const bool show = std::find(visible.begin(), visible.end(), control) != visible.end();
+        const bool shown = (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE) != 0;
+        if (shown != show) ShowWindow(control, show ? SW_SHOWNA : SW_HIDE);
+    }
+    g_layout = std::move(layout);
 }
+
+void EnsureGdiplus() {
+    static ULONG_PTR token = 0;
+    if (!token) {
+        Gdiplus::GdiplusStartupInput input;
+        Gdiplus::GdiplusStartup(&token, &input, nullptr);
+    }
+}
+
+// Rail icons are drawn with GDI+ anti-aliasing on a 20 px design grid scaled by kRailIconScale.
+void DrawRailIcon(HDC dc, int icon, int x, int y, COLORREF color) {
+    EnsureGdiplus();
+    Gdiplus::Graphics graphics(dc);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+    const auto argb = [](COLORREF value) {
+        return Gdiplus::Color(255, GetRValue(value), GetGValue(value), GetBValue(value));
+    };
+    const auto s = [](double value) { return static_cast<Gdiplus::REAL>(value * kRailIconScale); };
+    const Gdiplus::REAL cx = static_cast<Gdiplus::REAL>(x);
+    const Gdiplus::REAL cy = static_cast<Gdiplus::REAL>(y);
+    Gdiplus::Pen pen(argb(color), s(1.7));
+    Gdiplus::SolidBrush brush(argb(color));
+    const auto circle = [&](double radius) { graphics.DrawEllipse(&pen, cx - s(radius), cy - s(radius), s(2 * radius), s(2 * radius)); };
+    switch (icon) {
+    case 0: {
+        circle(9.5);
+        Gdiplus::SolidBrush red(argb(kRedColor));
+        graphics.FillEllipse(&red, cx - s(4.5), cy - s(4.5), s(9), s(9));
+        break;
+    }
+    case 1: {
+        // Settings: a gear with eight rounded teeth around a ring.
+        Gdiplus::Pen tooth(argb(color), s(3.2));
+        tooth.SetStartCap(Gdiplus::LineCapRound);
+        tooth.SetEndCap(Gdiplus::LineCapRound);
+        for (int i = 0; i < 8; ++i) {
+            const double angle = i * 3.14159265358979 / 4.0;
+            graphics.DrawLine(&tooth, cx + s(std::cos(angle) * 7.0), cy + s(std::sin(angle) * 7.0),
+                              cx + s(std::cos(angle) * 9.6), cy + s(std::sin(angle) * 9.6));
+        }
+        circle(6.6);
+        circle(2.8);
+        break;
+    }
+    default: {
+        circle(9.5);
+        Gdiplus::FontFamily family(L"Segoe UI");
+        Gdiplus::Font font(&family, s(12), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::StringFormat format;
+        format.SetAlignment(Gdiplus::StringAlignmentCenter);
+        format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+        const Gdiplus::RectF box(cx - s(10), cy - s(10), s(20), s(20.5));
+        graphics.DrawString(L"?", -1, &font, box, &format, &brush);
+        break;
+    }
+    }
+}
+
+void DrawUiButton(const DRAWITEMSTRUCT& item) {
+    const HWND control = item.hwndItem;
+    const auto style = g_buttonStyles.find(control);
+    const ButtonStyle button = style == g_buttonStyles.end() ? ButtonStyle{} : style->second;
+    const auto background = g_backgrounds.find(control);
+    const COLORREF parent = background == g_backgrounds.end() ? kWindowColor : background->second;
+    HDC dc = item.hDC;
+    const RECT rect = item.rcItem;
+    const bool disabled = (item.itemState & ODS_DISABLED) != 0;
+    const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+    const std::wstring text = ControlText(control);
+    const UINT centered = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+
+    switch (button.kind) {
+    case ButtonKind::Rail: {
+        const bool selected = button.index < kRailPages && static_cast<int>(g_page) == button.index;
+        FillColor(dc, rect, selected ? kRailSelectedColor : kRailColor);
+        if (selected) {
+            const RECT bar{rect.left, rect.top, rect.left + 3, rect.bottom};
+            FillColor(dc, bar, AccentColor());
+        }
+        const COLORREF color = disabled ? RGB(85, 85, 85) : (selected ? RGB(255, 255, 255) : RGB(170, 170, 170));
+        DrawRailIcon(dc, button.index, (rect.left + rect.right) / 2, rect.top + 28, color);
+        const RECT caption{rect.left, rect.top + 52, rect.right, rect.bottom - 2};
+        DrawTextIn(dc, text, caption, g_fonts.rail, color, DT_CENTER | DT_TOP | DT_SINGLELINE);
+        if (button.index == 0 && g_recording) FillEllipse(dc, rect.right - 20, rect.top + 7, rect.right - 9, rect.top + 18, kRedColor);
+        return;
+    }
+    case ButtonKind::SourcePicker: {
+        const NdiSource* source = SelectedSource();
+        FillColor(dc, rect, disabled ? RGB(23, 23, 23) : (source ? kSelectedColor : kFieldColor));
+        if (!source) FrameColor(dc, rect, kFieldBorderColor);
+        const int y = (rect.top + rect.bottom) / 2;
+        const RECT arrow{rect.right - 26, rect.top, rect.right - 8, rect.bottom};
+        DrawTextIn(dc, L"\u25BE", arrow, g_fonts.normal, kSelectedTextColor, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (!source) {
+            const RECT caption{rect.left + 12, rect.top, rect.right - 30, rect.bottom};
+            DrawTextIn(dc, g_sources.empty() ? L"No source found" : L"Choose a source", caption, g_fonts.normal,
+                       kMutedColor, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            return;
+        }
+        FillEllipse(dc, rect.left + 12, y - 4, rect.left + 20, y + 4, kGreenColor);
+        const std::wstring ip = NumericSourceAddress(source->address);
+        const int ipWidth = ip.empty() ? 0 : TextWidth(g_fonts.normal, ip) + 10;
+        const RECT name{rect.left + 30, rect.top, rect.right - 30 - ipWidth, rect.bottom};
+        DrawTextIn(dc, source->name, name, g_fonts.normal, RGB(255, 255, 255),
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        const RECT address{rect.right - 30 - ipWidth, rect.top, rect.right - 30, rect.bottom};
+        DrawTextIn(dc, ip, address, g_fonts.normal, RGB(207, 233, 243), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
+    case ButtonKind::Record: {
+        FillColor(dc, rect, parent);
+        const int x = (rect.left + rect.right) / 2;
+        const int y = rect.top + 56;
+        const HPEN ring = CreatePen(PS_SOLID, 4, pressed ? RGB(130, 130, 130) : RGB(85, 85, 85));
+        const HGDIOBJ oldPen = SelectObject(dc, ring);
+        const HGDIOBJ oldBrush = SelectObject(dc, SolidBrush(RGB(28, 28, 28)));
+        Ellipse(dc, x - 52, y - 52, x + 53, y + 53);
+        SelectObject(dc, oldBrush);
+        SelectObject(dc, oldPen);
+        DeleteObject(ring);
+        const COLORREF inner = disabled ? RGB(90, 90, 90) : kRedColor;
+        if (g_recording) {
+            const HGDIOBJ previousBrush = SelectObject(dc, SolidBrush(inner));
+            const HGDIOBJ previousPen = SelectObject(dc, GetStockObject(NULL_PEN));
+            RoundRect(dc, x - 19, y - 19, x + 20, y + 20, 8, 8);
+            SelectObject(dc, previousPen);
+            SelectObject(dc, previousBrush);
+        } else {
+            FillEllipse(dc, x - 29, y - 29, x + 29, y + 29, inner);
+        }
+        const RECT caption{rect.left, y + 60, rect.right, rect.bottom};
+        DrawTextIn(dc, text, caption, g_fonts.normal, disabled ? kMutedColor : kTextColor,
+                   DT_CENTER | DT_TOP | DT_SINGLELINE);
+        return;
+    }
+    case ButtonKind::Check: {
+        FillColor(dc, rect, parent);
+        const int y = (rect.top + rect.bottom) / 2;
+        const RECT box{rect.left, y - 8, rect.left + 16, y + 8};
+        FillColor(dc, box, kFieldColor);
+        FrameColor(dc, box, disabled ? RGB(51, 51, 51) : RGB(110, 110, 110));
+        if (SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+            const HPEN pen = CreatePen(PS_SOLID, 2, disabled ? kDimColor : kGreenColor);
+            const HGDIOBJ oldPen = SelectObject(dc, pen);
+            MoveToEx(dc, box.left + 3, y, nullptr);
+            LineTo(dc, box.left + 7, y + 4);
+            LineTo(dc, box.left + 13, y - 4);
+            SelectObject(dc, oldPen);
+            DeleteObject(pen);
+        }
+        const RECT caption{rect.left + 26, rect.top, rect.right, rect.bottom};
+        DrawTextIn(dc, text, caption, g_fonts.normal, disabled ? RGB(85, 85, 85) : RGB(204, 204, 204),
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        return;
+    }
+    case ButtonKind::Segment: {
+        const bool on = SegmentSelected(button.group, button.index);
+        const COLORREF fill = disabled ? RGB(23, 23, 23) :
+            (on ? kSelectedColor : (pressed ? RGB(45, 45, 45) : RGB(34, 34, 34)));
+        const COLORREF border = disabled ? RGB(40, 40, 40) : (on ? RGB(42, 122, 146) : RGB(51, 51, 51));
+        const COLORREF color = disabled ? RGB(85, 85, 85) : (on ? kSelectedTextColor : RGB(187, 187, 187));
+        FillColor(dc, rect, fill);
+        FrameColor(dc, rect, border);
+        DrawTextIn(dc, text, rect, g_fonts.normal, color, centered);
+        return;
+    }
+    default:
+        break;
+    }
+
+    COLORREF fill = kButtonColor;
+    COLORREF color = kTextColor;
+    COLORREF border = CLR_INVALID;
+    HFONT font = g_fonts.normal;
+    switch (button.kind) {
+    case ButtonKind::Primary:
+        fill = pressed ? RGB(24, 160, 72) : kGreenColor;
+        color = RGB(10, 42, 20);
+        font = g_fonts.bold;
+        break;
+    case ButtonKind::Ghost:
+        fill = pressed ? RGB(40, 40, 40) : parent;
+        color = RGB(210, 210, 210);
+        border = RGB(85, 85, 85);
+        break;
+    case ButtonKind::Danger:
+        fill = pressed ? RGB(90, 40, 40) : RGB(58, 31, 31);
+        color = RGB(255, 138, 128);
+        break;
+    default:
+        if (control == g_privacyMaskControl && g_drawingPrivacyMask) {
+            fill = kSelectedColor;
+            color = kSelectedTextColor;
+        } else if (pressed) {
+            fill = RGB(85, 85, 85);
+        }
+        break;
+    }
+    if (disabled) {
+        fill = button.kind == ButtonKind::Ghost ? parent : RGB(38, 38, 38);
+        color = kDimColor;
+        if (border != CLR_INVALID) border = RGB(51, 51, 51);
+    }
+    FillColor(dc, rect, fill);
+    if (border != CLR_INVALID) FrameColor(dc, rect, border);
+    DrawTextIn(dc, text, rect, font, color, centered);
+}
+
+struct Badge {
+    std::wstring text;
+    COLORREF color;
+    COLORREF textColor;
+};
+
+Badge CurrentBadge() {
+    if (g_recording) {
+        return g_stopRequested.load() ? Badge{L"STOPPING...", kRedColor, RGB(255, 255, 255)}
+                                      : Badge{L"\u25CF RECORDING", kRedColor, RGB(255, 255, 255)};
+    }
+    if (g_drawingPrivacyMask) {
+        return {L"DRAWING MASK " + std::to_wstring(g_privacyMasks.size() + 1) + L" \u2013 drag on the picture",
+                kCyanColor, RGB(6, 38, 47)};
+    }
+    if (NetworkConnectionLost()) return {L"NO NETWORK CONNECTION", kOrangeColor, RGB(255, 255, 255)};
+    if (SelectedSource()) return {L"READY", kGreenColor, RGB(10, 42, 20)};
+    return {L"NO SOURCE", kAmberColor, RGB(40, 28, 0)};
+}
+
+void PaintHeader(HDC dc, const RECT& client) {
+    const RECT& header = g_layout.header;
+    FillColor(dc, header, kHeaderColor);
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    wchar_t clock[64]{};
+    swprintf_s(clock, L"%04u-%02u-%02u   %02u:%02u", static_cast<unsigned>(now.wYear), static_cast<unsigned>(now.wMonth),
+               static_cast<unsigned>(now.wDay), static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute));
+    std::wstring rightText = clock;
+    if (g_recording) rightText = L"\u25CF " + ControlText(g_timerControl) + L"   |   " + rightText;
+    const int rightWidth = TextWidth(g_fonts.normal, rightText);
+    const RECT rightArea{header.right - 18 - rightWidth, header.top, header.right - 18, header.bottom};
+    DrawTextIn(dc, rightText, rightArea, g_fonts.normal, kTextColor, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+    int x = header.left + 18;
+    const auto piece = [&](const std::wstring& text, COLORREF color) {
+        const RECT area{x, header.top, rightArea.left - 20, header.bottom};
+        if (area.right <= area.left) return;
+        DrawTextIn(dc, text, area, g_fonts.normal, color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        x += TextWidth(g_fonts.normal, text) + 16;
+    };
+    piece(L"NDI-Recorder", RGB(240, 240, 240));
+    if (const NdiSource* source = SelectedSource()) {
+        piece(source->name, kCyanColor);
+        const std::wstring ip = NumericSourceAddress(source->address);
+        if (!ip.empty()) piece(ip, kMutedColor);
+    } else {
+        piece(L"No source", kDimColor);
+    }
+
+    const RECT line{header.left, header.bottom, client.right, header.bottom + kAccentHeight};
+    FillColor(dc, line, AccentColor());
+    const Badge badge = CurrentBadge();
+    const int width = TextWidth(g_fonts.bold, badge.text) + 32;
+    const int center = (header.left + client.right) / 2;
+    const RECT box{center - width / 2, header.bottom, center + width / 2 + 1, header.bottom + 24};
+    FillColor(dc, box, badge.color);
+    DrawTextIn(dc, badge.text, box, g_fonts.bold, badge.textColor, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+void PaintCard(HDC dc, const UiCard& card) {
+    FillColor(dc, card.rect, kCardColor);
+    if (card.title.empty()) return;
+    std::wstring title = card.title;
+    CharUpperBuffW(title.data(), static_cast<DWORD>(title.size()));
+    const RECT area{card.rect.left + 16, card.rect.top + 10, card.rect.right - 16, card.rect.top + 30};
+    DrawTextIn(dc, title, area, g_fonts.caption, RGB(138, 138, 138), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (!card.hint.empty()) {
+        DrawTextIn(dc, card.hint, area, g_fonts.note, kDimColor, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+void PaintField(HDC dc, HWND edit, const RECT& box) {
+    const bool enabled = IsWindowEnabled(edit) != FALSE;
+    FillColor(dc, box, enabled ? kFieldColor : RGB(21, 21, 21));
+    FrameColor(dc, box, !enabled ? RGB(40, 40, 40) : (GetFocus() == edit ? kCyanColor : kFieldBorderColor));
+}
+
+void PaintRows(HDC dc, RECT area, const std::vector<std::pair<std::wstring, std::wstring>>& rows, int height = 22) {
+    int y = area.top;
+    for (const auto& row : rows) {
+        const RECT key{area.left, y, area.left + 120, y + height};
+        const RECT value{area.left + 120, y, area.right, y + height};
+        DrawTextIn(dc, row.first, key, g_fonts.note, kMutedColor, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextIn(dc, row.second, value, g_fonts.note, kTextColor,
+                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        y += height;
+    }
+}
+
+void PaintSplitter(HDC dc) {
+    if (!g_layout.splitterVisible) return;
+    const RECT& splitter = g_layout.splitter;
+    const int x = (splitter.left + splitter.right) / 2;
+    const int y = (splitter.top + splitter.bottom) / 2;
+    const COLORREF color = g_draggingSplitter ? kCyanColor : RGB(44, 44, 44);
+    const RECT line{x - 1, splitter.top, x + 1, splitter.bottom};
+    FillColor(dc, line, color);
+    const RECT grip{x - 5, y - 22, x + 5, y + 22};
+    FillColor(dc, grip, RGB(38, 38, 38));
+    FrameColor(dc, grip, g_draggingSplitter ? kCyanColor : RGB(70, 70, 70));
+    for (int dot = -10; dot <= 10; dot += 5) {
+        const RECT point{x - 1, y + dot - 1, x + 1, y + dot + 1};
+        FillColor(dc, point, RGB(170, 170, 170));
+    }
+}
+
+void PaintBar(HDC dc, RECT area, double fraction, COLORREF color) {
+    FillColor(dc, area, RGB(42, 42, 42));
+    area.right = area.left + static_cast<int>((area.right - area.left) * std::clamp(fraction, 0.0, 1.0));
+    if (area.right > area.left) FillColor(dc, area, color);
+}
+
+COLORREF DiskLevelColor(DiskSpaceLevel level) {
+    if (level == DiskSpaceLevel::Critical) return kRedColor;
+    if (level == DiskSpaceLevel::Low) return kAmberColor;
+    return kGreenColor;
+}
+
+std::wstring FreeSpaceText() {
+    if (!g_diskStatus.freeBytes) return L"N/A";
+    std::wstring text = FormatGigabytes(*g_diskStatus.freeBytes);
+    if (g_diskStatus.level == DiskSpaceLevel::Critical) text += L" \u00B7 STOP";
+    else if (g_diskStatus.level == DiskSpaceLevel::Low) text += L" \u00B7 LOW";
+    return text;
+}
+
+void PaintBottomBars(HDC dc) {
+    const RECT& bars = g_layout.bars;
+    FillColor(dc, bars, kBarsColor);
+    const RECT line{bars.left, bars.top, bars.right, bars.top + 1};
+    FillColor(dc, line, RGB(38, 38, 38));
+    const std::wstring root = g_diskStatus.root.empty() ? L"drive" : g_diskStatus.root;
+    const std::wstring names[] = {L"CPU", L"Memory", L"Disk active", L"GPU", L"Free " + root};
+    const std::optional<double> values[] = {g_systemLoad.cpu, g_systemLoad.memory, g_systemLoad.disk, g_systemLoad.gpu};
+    const int gap = 14;
+    const int width = (bars.right - bars.left - 2 * kMargin - 4 * gap) / 5;
+    for (int i = 0; i < 5; ++i) {
+        const int x = bars.left + kMargin + i * (width + gap);
+        const RECT text{x, bars.top + 8, x + width, bars.top + 24};
+        std::wstring value;
+        double fraction = 0;
+        COLORREF color = kGreenColor;
+        if (i < 4) {
+            value = FormatPercent(values[i]);
+            fraction = values[i] ? *values[i] / 100.0 : 0.0;
+        } else {
+            value = FreeSpaceText();
+            if (g_diskStatus.freeBytes && g_diskStatus.totalBytes && *g_diskStatus.totalBytes) {
+                fraction = static_cast<double>(*g_diskStatus.freeBytes) / static_cast<double>(*g_diskStatus.totalBytes);
+            }
+            color = DiskLevelColor(g_diskStatus.level);
+        }
+        DrawTextIn(dc, names[i], text, g_fonts.note, kMutedColor, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextIn(dc, value, text, g_fonts.note, i == 4 && g_diskStatus.level != DiskSpaceLevel::Ok &&
+                   g_diskStatus.level != DiskSpaceLevel::Unknown ? color : kTextColor,
+                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        PaintBar(dc, {x, bars.top + 28, x + width, bars.top + 34}, fraction, color);
+    }
+}
+
+void PaintStatusStrip(HDC dc) {
+    const RECT& status = g_layout.status;
+    FillColor(dc, status, kStatusColor);
+    const RECT line{status.left, status.top, status.right, status.top + 1};
+    FillColor(dc, line, RGB(32, 32, 32));
+    const int y = (status.top + status.bottom) / 2;
+    const RECT icon{status.left + kMargin, y - 8, status.left + kMargin + 16, y + 8};
+    FillColor(dc, icon, RGB(143, 208, 236));
+    DrawTextIn(dc, L"i", icon, g_fonts.bold, RGB(17, 17, 17), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+void PaintRecordPage(HDC dc) {
+    const COLORREF frameColor = g_recording ? kRedColor : (g_drawingPrivacyMask ? kCyanColor : RGB(34, 34, 34));
+    FrameColor(dc, g_layout.previewFrame, frameColor, g_recording || g_drawingPrivacyMask ? 2 : 1);
+    if (g_layout.summary.right <= g_layout.summary.left) return;
+    const std::wstring folder = FolderOfPath(g_recording ? g_recordingPath : ControlText(g_pathControl));
+    const std::wstring file = g_recording ? FileNameOf(g_recordingPath)
+                                          : L"New file named when recording starts";
+    DrawTextIn(dc, file, g_layout.fileLabel, g_fonts.note, kMutedColor,
+               DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_PATH_ELLIPSIS);
+    std::wstring freeSpace = FreeSpaceText();
+    if (g_diskStatus.freeBytes && g_diskStatus.bytesPerSecond && *g_diskStatus.bytesPerSecond > 0 &&
+        *g_diskStatus.freeBytes > kDiskStopBytes) {
+        freeSpace += L" \u00B7 " + FormatDuration(static_cast<double>(*g_diskStatus.freeBytes - kDiskStopBytes) /
+                                                   *g_diskStatus.bytesPerSecond) + L" left";
+    }
+    RECT rows = g_layout.summary;
+    InflateRect(&rows, -14, -12);
+    PaintRows(dc, rows, {{L"Format", FormatName()}, {L"Record FPS", FrameRateName()}, {L"Color", ColorName()},
+                         {L"Privacy masks", MaskCountText()},
+                         {L"Save to", folder == L"." ? L"Application folder" : folder},
+                         {L"Free space", freeSpace}});
+}
+
+void PaintSettingsPage(HDC dc) {
+    FrameColor(dc, g_layout.previewFrame, g_drawingPrivacyMask ? kCyanColor : RGB(44, 44, 44),
+               g_drawingPrivacyMask ? 2 : 1);
+    wchar_t zoom[16]{};
+    swprintf_s(zoom, L"%.0f%%", g_recordView.zoom * 100.0);
+    DrawTextIn(dc, zoom, g_layout.zoomLabel, g_fonts.normal, kTextColor, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    const LRESULT selection = SendMessageW(g_sourceControl, CB_GETCURSEL, 0, 0);
+    const std::wstring found = g_sources.empty() ? std::wstring(L"none found") :
+        (selection == CB_ERR ? std::wstring() : std::to_wstring(selection + 1) + L" of ") +
+        std::to_wstring(g_sources.size()) + L" found";
+    DrawTextIn(dc, found, g_layout.sourceHint, g_fonts.note, kDimColor, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+    const NdiSource* source = SelectedSource();
+    const auto frame = CurrentPreviewFrame();
+    std::wstring video = L"-";
+    std::wstring lastFrame = L"-";
+    if (frame) {
+        wchar_t text[64]{};
+        swprintf_s(text, L"%d \u00D7 %d \u00B7 %.2f FPS", frame->sourceWidth, frame->sourceHeight,
+                   frame->frameRateD > 0 ? static_cast<double>(frame->frameRateN) / frame->frameRateD : 0.0);
+        video = text;
+        const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - frame->received).count();
+        swprintf_s(text, L"%.1f s ago", static_cast<double>(age) / 1000.0);
+        lastFrame = text;
+    }
+    const std::wstring ip = source ? NumericSourceAddress(source->address) : L"";
+    std::wstring connection = L"No source";
+    COLORREF connectionColor = kMutedColor;
+    if (NetworkConnectionLost()) {
+        connection = L"\u25CF No network connection";
+        connectionColor = kOrangeColor;
+    } else if (frame && std::chrono::steady_clock::now() - frame->received < std::chrono::seconds(3)) {
+        connection = L"\u25CF Receiving";
+        connectionColor = kGreenColor;
+    } else if (source) {
+        connection = L"Waiting for video";
+    }
+    struct InfoRow {
+        const wchar_t* name;
+        std::wstring value;
+        COLORREF color;
+    };
+    const InfoRow rows[] = {{L"Video", video, kTextColor}, {L"Source IP", ip.empty() ? L"-" : ip, kTextColor},
+                            {L"Connection", connection, connectionColor}, {L"Last frame", lastFrame, kTextColor}};
+    const RECT& info = g_layout.sourceInfo;
+    int y = info.top;
+    for (const auto& row : rows) {
+        if (y + 22 > info.bottom) break;
+        const RECT keyRect{info.left, y, info.left + 100, y + 22};
+        const RECT valueRect{info.left + 100, y, info.right, y + 22};
+        DrawTextIn(dc, row.name, keyRect, g_fonts.note, kMutedColor, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        DrawTextIn(dc, row.value, valueRect, g_fonts.note, row.color,
+                   DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        y += 22;
+    }
+}
+
+void PaintMainWindow(HWND window, HDC target, const RECT& dirty) {
+    RECT client{};
+    GetClientRect(window, &client);
+    if (client.right <= 0 || client.bottom <= 0) return;
+    HDC dc = CreateCompatibleDC(target);
+    HBITMAP bitmap = CreateCompatibleBitmap(target, client.right, client.bottom);
+    const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
+    FillColor(dc, client, kWindowColor);
+    FillColor(dc, g_layout.rail, kRailColor);
+    for (const auto& card : g_layout.cards) PaintCard(dc, card);
+    for (const auto& field : g_layout.fields) PaintField(dc, field.first, field.second);
+    for (const auto& label : g_layout.labels) DrawTextIn(dc, label.text, label.rect, label.font, label.color, label.format);
+    switch (g_page) {
+    case Page::Record: PaintRecordPage(dc); break;
+    case Page::Settings: PaintSettingsPage(dc); break;
+    }
+    PaintSplitter(dc);
+    PaintHeader(dc, client);
+    PaintStatusStrip(dc);
+    PaintBottomBars(dc);
+    BitBlt(target, dirty.left, dirty.top, dirty.right - dirty.left, dirty.bottom - dirty.top,
+           dc, dirty.left, dirty.top, SRCCOPY);
+    SelectObject(dc, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+}
+
+// Resizes the side panel next to the preview. Dragging close to the edge hides it.
+void DragSplitter(int x) {
+    RECT client{};
+    GetClientRect(g_window, &client);
+    const int right = static_cast<int>(client.right) - kMargin;
+    const int width = right - x - kSplitterWidth / 2 - 8;
+    if (width < kMinSideWidth / 2) {
+        g_sideCollapsed = true;
+    } else {
+        g_sideCollapsed = false;
+        g_sideWidth = std::clamp(width, kMinSideWidth, kMaxSideWidth);
+    }
+    LayoutControls(g_window);
+    InvalidateChrome();
+}
+
+bool OverSplitter(POINT point) {
+    return g_layout.splitterVisible && PtInRect(&g_layout.splitter, point) != FALSE;
+}
+
+bool RegisterWindowClasses(HINSTANCE instance);
+
 
 LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
     case WM_CREATE:
         g_window = window;
+        EnableDarkTitleBar(window);
         CreateControls(window);
-        LayoutControls(window);
         g_performanceMonitor = std::make_unique<PerformanceMonitor>();
+        UpdateSystemStatus();
+        LayoutControls(window);
         SetTimer(window, 1, 1500, nullptr);
         SetTimer(window, 2, 250, nullptr);
         RefreshSources();
         return 0;
     case WM_GETMINMAXINFO: {
         auto* limits = reinterpret_cast<MINMAXINFO*>(lParam);
-        limits->ptMinTrackSize.x = 620;
-        limits->ptMinTrackSize.y = 740;
+        limits->ptMinTrackSize.x = 1120;
+        limits->ptMinTrackSize.y = 780;
         return 0;
     }
     case WM_SIZE:
         LayoutControls(window);
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        HDC dc = BeginPaint(window, &paint);
+        PaintMainWindow(window, dc, paint.rcPaint);
+        EndPaint(window, &paint);
+        return 0;
+    }
+    case WM_DRAWITEM: {
+        const auto* item = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+        DrawUiButton(*item);
+        return TRUE;
+    }
+    case WM_CTLCOLOREDIT: {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(dc, kTextColor);
+        SetBkColor(dc, kFieldColor);
+        return reinterpret_cast<LRESULT>(SolidBrush(kFieldColor));
+    }
+    case WM_CTLCOLORLISTBOX: {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(dc, kTextColor);
+        SetBkColor(dc, kFieldColor);
+        return reinterpret_cast<LRESULT>(SolidBrush(kFieldColor));
+    }
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        const HWND control = reinterpret_cast<HWND>(lParam);
+        if (std::find(g_edits.begin(), g_edits.end(), control) != g_edits.end()) {
+            // Disabled edit fields.
+            SetTextColor(dc, kDimColor);
+            SetBkColor(dc, RGB(21, 21, 21));
+            return reinterpret_cast<LRESULT>(SolidBrush(RGB(21, 21, 21)));
+        }
+        const auto background = g_backgrounds.find(control);
+        const COLORREF color = background == g_backgrounds.end() ? kWindowColor : background->second;
+        COLORREF text = kTextColor;
+        if (control == g_statusControl) text = RGB(204, 204, 204);
+        if (control == g_timerControl) text = g_recordStart.load() ? RGB(255, 255, 255) : RGB(119, 119, 119);
+        SetTextColor(dc, text);
+        SetBkColor(dc, color);
+        return reinterpret_cast<LRESULT>(SolidBrush(color));
+    }
+    case WM_SETCURSOR:
+        if (reinterpret_cast<HWND>(wParam) == window && LOWORD(lParam) == HTCLIENT) {
+            POINT point{};
+            GetCursorPos(&point);
+            ScreenToClient(window, &point);
+            if (g_draggingSplitter || OverSplitter(point)) {
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+                return TRUE;
+            }
+        }
+        break;
+    case WM_LBUTTONDOWN: {
+        const POINT point{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        if (OverSplitter(point)) {
+            g_draggingSplitter = true;
+            SetCapture(window);
+            InvalidateRect(window, &g_layout.splitter, FALSE);
+        }
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK: {
+        const POINT point{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        if (OverSplitter(point)) {
+            g_sideCollapsed = !g_sideCollapsed;
+            LayoutControls(window);
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case WM_MOUSEMOVE:
+        if (g_draggingSplitter) DragSplitter(static_cast<short>(LOWORD(lParam)));
+        return 0;
+    case WM_LBUTTONUP:
+        if (g_draggingSplitter) {
+            g_draggingSplitter = false;
+            ReleaseCapture();
+            InvalidateRect(window, nullptr, FALSE);
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (g_draggingSplitter) {
+            g_draggingSplitter = false;
+            InvalidateRect(window, nullptr, FALSE);
+        }
         return 0;
     case WM_TIMER:
         if (wParam == 1) {
@@ -3023,17 +4334,51 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
                     SetStatus(L"Recording stopped: free space on the recording drive is critically low. "
                               L"Buffered frames were saved.");
                 }
-                SetWindowTextW(g_performanceInfoControl, g_performanceMonitor->Sample().c_str());
-                SetWindowTextW(g_diskInfoControl, DiskSpaceInfo().c_str());
+                UpdateSystemStatus();
             }
+            InvalidateRect(window, nullptr, FALSE);
         } else if (wParam == 2) {
             UpdateRecordingTimer();
             UpdateStreamInformation();
+            UpdateConnectionState();
             InvalidateRect(g_previewControl, nullptr, FALSE);
+            RECT client{};
+            GetClientRect(window, &client);
+            const RECT chrome{kRailWidth, 0, client.right, kHeaderHeight + kAccentHeight + 24};
+            InvalidateRect(window, &chrome, FALSE);
         }
         return 0;
-    case WM_COMMAND:
-        switch (LOWORD(wParam)) {
+    case WM_COMMAND: {
+        const int id = LOWORD(wParam);
+        const int code = HIWORD(wParam);
+        const HWND control = reinterpret_cast<HWND>(lParam);
+        // Owner-drawn buttons report a quick second click as a double-click. Only the zoom
+        // buttons repeat; every other button acts once.
+        if (code == BN_DOUBLECLICKED && g_buttonStyles.count(control) &&
+            id != kZoomInPreviewControl && id != kZoomOutPreviewControl) {
+            return 0;
+        }
+        if (id >= kRailControl && id < kRailControl + kRailPages) {
+            SetPage(static_cast<Page>(id - kRailControl));
+            return 0;
+        }
+        if (id >= kSegmentControl && id < kSegmentControl + 100) {
+            SelectSegment((id - kSegmentControl) / 10, (id - kSegmentControl) % 10);
+            return 0;
+        }
+        if (std::find(g_edits.begin(), g_edits.end(), control) != g_edits.end()) {
+            if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
+                for (const auto& field : g_layout.fields) {
+                    if (field.first == control) InvalidateRect(window, &field.second, FALSE);
+                }
+            } else if (code == EN_CHANGE && control == g_customBitrateControl && g_customBitrate) {
+                SetWindowTextW(g_bitrateControl, TrimText(ControlText(g_customBitrateControl)).c_str());
+            } else if (code == EN_CHANGE && (control == g_customFrameRateControl || control == g_pathControl)) {
+                InvalidateRect(window, nullptr, FALSE);
+            }
+            return 0;
+        }
+        switch (id) {
         case kRefreshControl:
             NDIlib_find_wait_for_sources(g_finder, 250);
             RefreshSources();
@@ -3048,20 +4393,34 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
                 }
             }
             return 0;
+        case kSourceListControl:
+            ChooseSource();
+            return 0;
+        case kOpenFolderControl:
+            OpenOutputFolder();
+            return 0;
         case kApplyIpControl:
             ApplyDiscoveryIp();
             return 0;
-        case kNdiSettingsControl:
-            ShowNdiSettingsMenu();
+        case kApplyGroupsControl:
+            ApplyNdiGroups();
+            return 0;
+        case kDefaultGroupsControl:
+            SetWindowTextW(g_groupsControl, kDefaultNdiGroups);
+            SetStatus(L"Default NDI groups entered. Click Apply to use them.");
+            return 0;
+        case kDevicePageControl:
+            OpenNdiDeviceWebPage();
             return 0;
         case kBrowseControl:
             BrowseForOutputPath();
+            g_diskStatus = CurrentDiskStatus();
+            InvalidateRect(window, nullptr, FALSE);
             return 0;
-        case kFormatControl:
-            if (HIWORD(wParam) == CBN_SELCHANGE) {
-                UpdatePathExtension();
-                UpdateCompressionControls();
-            }
+        case kVariableBitrateControl:
+            SendMessageW(g_variableBitrateControl, BM_SETCHECK,
+                         SendMessageW(g_variableBitrateControl, BM_GETCHECK, 0, 0) == BST_CHECKED
+                             ? BST_UNCHECKED : BST_CHECKED, 0);
             return 0;
         case kCodecSettingsControl:
             ConfigureLagarith();
@@ -3069,21 +4428,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         case kDefaultSettingsControl:
             RestoreDefaultSettings();
             return 0;
-        case kFrameRateControl:
-            if (HIWORD(wParam) == CBN_SELCHANGE) UpdateFrameRateControls();
-            return 0;
-        case kColorControl:
-            if (HIWORD(wParam) == CBN_SELCHANGE) {
-                g_monochromePreview =
-                    SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == kColorMonochrome;
-                InvalidateRect(g_previewControl, nullptr, FALSE);
-            }
-            return 0;
         case kPrivacyMaskControl:
             if (g_drawingPrivacyMask) {
-                g_drawingPrivacyMask = false;
-                g_dragPrivacyMask.reset();
-                if (GetCapture() == g_previewControl) ReleaseCapture();
+                CancelMaskDrawing();
                 SetStatus(L"Mask drawing canceled.");
             } else if (g_privacyMasks.size() < kMaxPrivacyMasks) {
                 const LRESULT selection = SendMessageW(g_sourceControl, CB_GETCURSEL, 0, 0);
@@ -3096,9 +4443,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
                 g_drawingPrivacyMask = true;
                 SetStatus(L"Drag a rectangle over a private area in the preview. Up to " +
                           std::to_wstring(kMaxPrivacyMasks) + L" masks. Right-drag pans, wheel zooms.");
+                UpdatePrivacyMaskControls();
+                InvalidateRect(g_previewControl, nullptr, FALSE);
             }
-            UpdatePrivacyMaskControls();
-            InvalidateRect(g_previewControl, nullptr, FALSE);
             return 0;
         case kClearPrivacyMasksControl:
             ClearPrivacyMasks();
@@ -3109,22 +4456,16 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             RECT area{};
             GetClientRect(g_previewControl, &area);
             const POINT center{area.right / 2, area.bottom / 2};
-            ZoomRecordPreview(LOWORD(wParam) == kZoomInPreviewControl ? kPreviewZoomStep
-                                                                     : 1.0 / kPreviewZoomStep,
-                              center);
+            ZoomRecordPreview(id == kZoomInPreviewControl ? kPreviewZoomStep : 1.0 / kPreviewZoomStep, center);
             return 0;
         }
         case kZoomFitPreviewControl:
             g_recordView = {};
             InvalidateRect(g_previewControl, nullptr, FALSE);
+            InvalidateZoomLabel();
             return 0;
         case kHelpControl:
             OpenUserGuide();
-            return 0;
-        case kSourceControl:
-            if (HIWORD(wParam) == CBN_SELCHANGE) {
-                UpdatePreviewSource();
-            }
             return 0;
         case kRecordControl:
             if (g_recording) {
@@ -3132,9 +4473,12 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             } else {
                 StartRecording();
             }
+            InvalidateRect(g_recordControl, nullptr, FALSE);
+            InvalidateRect(window, nullptr, FALSE);
             return 0;
         }
         break;
+    }
     case kStatusMessage: {
         std::unique_ptr<std::wstring> status(reinterpret_cast<std::wstring*>(lParam));
         if (*status != L"Recording video..." || !g_stopRequested.load()) {
@@ -3146,10 +4490,11 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             *status == L"Stopped before video arrived; no file was created.") {
             g_recording = false;
             UpdateRecordingTimer();
-            EnableRecordingControls(true);
             EnableWindow(g_recordControl, TRUE);
             SetWindowTextW(g_recordControl, L"Start recording");
+            EnableRecordingControls(true);
         }
+        InvalidateRect(window, nullptr, FALSE);
         return 0;
     }
     case WM_CLOSE:
@@ -3182,6 +4527,24 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         return 0;
     }
     return DefWindowProcW(window, message, wParam, lParam);
+}
+
+bool RegisterWindowClasses(HINSTANCE instance) {
+    WNDCLASSEXW windowClass{};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.style = CS_DBLCLKS;
+    windowClass.lpfnWndProc = WindowProcedure;
+    windowClass.hInstance = instance;
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.hbrBackground = SolidBrush(kWindowColor);
+    windowClass.lpszClassName = kWindowClass;
+    WNDCLASSEXW previewClass{};
+    previewClass.cbSize = sizeof(previewClass);
+    previewClass.lpfnWndProc = PreviewProcedure;
+    previewClass.hInstance = instance;
+    previewClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    previewClass.lpszClassName = kPreviewClass;
+    return RegisterClassExW(&windowClass) && RegisterClassExW(&previewClass);
 }
 
 } // namespace
@@ -3228,30 +4591,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         return 1;
     }
 
-    WNDCLASSEXW windowClass{};
-    windowClass.cbSize = sizeof(windowClass);
-    windowClass.lpfnWndProc = WindowProcedure;
-    windowClass.hInstance = instance;
-    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    windowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    windowClass.lpszClassName = kWindowClass;
-    if (!RegisterClassExW(&windowClass)) {
-        MessageBoxW(nullptr, L"Could not register the application window.",
-                    kAppName, MB_OK | MB_ICONERROR);
-        NDIlib_find_destroy(g_finder);
-        NDIlib_destroy();
-        CoUninitialize();
-        return 1;
-    }
-
-    WNDCLASSEXW previewClass{};
-    previewClass.cbSize = sizeof(previewClass);
-    previewClass.lpfnWndProc = PreviewProcedure;
-    previewClass.hInstance = instance;
-    previewClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    previewClass.lpszClassName = kPreviewClass;
-    if (!RegisterClassExW(&previewClass)) {
-        MessageBoxW(nullptr, L"Could not register the preview window.",
+    if (!RegisterWindowClasses(instance)) {
+        MessageBoxW(nullptr, L"Could not register the application windows.",
                     kAppName, MB_OK | MB_ICONERROR);
         NDIlib_find_destroy(g_finder);
         NDIlib_destroy();
@@ -3261,7 +4602,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
 
     HWND window = CreateWindowExW(
         0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        CW_USEDEFAULT, CW_USEDEFAULT, 700, 795, nullptr, nullptr, instance, nullptr);
+        CW_USEDEFAULT, CW_USEDEFAULT, 1180, 820, nullptr, nullptr, instance, nullptr);
     if (!window) {
         MessageBoxW(nullptr, L"Could not create the application window.",
                     kAppName, MB_OK | MB_ICONERROR);
@@ -3275,9 +4616,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
     UpdateWindow(window);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        if (message.message == WM_KEYDOWN && message.wParam == VK_F1 &&
-            (message.hwnd == window || IsChild(window, message.hwnd))) {
+        const bool ours = message.hwnd == window || IsChild(window, message.hwnd);
+        if (message.message == WM_KEYDOWN && message.wParam == VK_F1 && ours) {
             OpenUserGuide();
+            continue;
+        }
+        if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE && ours && g_drawingPrivacyMask) {
+            CancelMaskDrawing();
+            SetStatus(L"Mask drawing canceled.");
             continue;
         }
         TranslateMessage(&message);

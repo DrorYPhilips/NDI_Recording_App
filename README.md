@@ -42,14 +42,36 @@ installed drivers or SDKs.
 
 ## Use
 
-Click **User guide** or press
+Click **Help** in the icon rail or press
 **F1** to open the illustrated HTML user guide in the default browser. The
 guide source is in `docs\user-guide`; each build copies it to a `user-guide`
 folder next to the exe. Keep the `user-guide` folder with the application when you copy it to
 another PC.
 
-Choose a discovered NDI source, output path, and format, then click
-**Start recording**. Click **Stop recording** to finalize the file. MP4 uses
+The main window uses a dark theme with a Windows dark title bar. An icon rail on
+the left switches between five pages:
+
+- **Record**: the live preview, a large recording timer, the round record
+  button and a summary of the settings.
+- **Source**: the NDI device IP, the NDI groups, the list of discovered
+  sources, a small preview and the source status.
+- **Output**: the output file, format, bitrate, Lagarith codec options,
+  Record FPS, color and **Default settings**.
+- **Masks**: a large preview for drawing privacy masks, with a list of the
+  masks that can delete them one by one.
+- **System**: load graphs, the recording drive with its free-space limits,
+  and stream and network details.
+
+The line under the header and its badge show the state: green READY, amber NO
+SOURCE, red RECORDING and cyan DRAWING MASK. The status line and a meter bar for
+CPU, memory, disk, GPU and free space are shown on every page. On the Record and
+Masks pages, drag the splitter between the preview and the side panel to resize
+the preview; double-click it to hide or show the panel. The preview keeps up to
+1280x720 pixels, so it stays sharp when enlarged. The Source, Output and Masks
+pages are locked while recording.
+
+Choose a discovered NDI source, output path, and format, then click the
+record button. Click it again to finalize the file. MP4 uses
 Windows Media Foundation encoders; HEVC requires a compatible installed
 encoder. AVI supports uncompressed video or the separately installed 64-bit
 Lagarith VFW codec.
@@ -68,8 +90,8 @@ Frames off, Always Suggest RGB for Output on, Use Multithreading on, Prevent
 Upsampling When Decoding off, Mode RGB. These options are per user and apply
 to every program that uses Lagarith. All defaults are defined by the
 `kDefault...` constants near the top of
-`src\main.cpp`. The save folder and file name are not changed. The button is
-disabled while recording.
+`src\main.cpp`. The save folder and file name are not changed. The button is on
+the Output page and asks for confirmation, listing the values it will apply.
 
 If the output file already exists, choose **Overwrite existing file**,
 **Use numbered filename** (for example, `video_1.mp4`, skipping names already in
@@ -86,9 +108,11 @@ don't accept 8-bit grayscale input, so those files store neutral gray in
 their normal color format. MP4 encoding uses limited-range luma, and some
 Lagarith color modes can also slightly change gray levels.
 
-For MP4, enter a target bitrate in Mbps (a whole number from 1 to 1000), or
-leave it blank for the existing automatic selection. The encoder's actual
-bitrate can differ from the target. For Lagarith AVI, select **Codec
+For MP4, choose **Auto**, **4**, **8**, **16** or **40** Mbps, or **Custom** and
+enter a target bitrate in Mbps (a whole number from 1 to 1000). **Auto** keeps
+the encoder's automatic selection. The encoder's actual
+bitrate can differ from the target. For Lagarith AVI, the Output page shows the
+codec's current options from `HKCU\Software\Lagarith`; select **Codec
 settings...** to open the codec's own configuration dialog. Settings selected
 there are applied to subsequent Lagarith recordings during this app session.
 Lagarith compresses losslessly in its chosen color format; choosing a
@@ -100,21 +124,21 @@ FFmpeg and by calling the VFW codec directly, but Windows'
 `AVIStreamGetFrame` decoder path crashed. Verify playback with your intended
 player; some VFW-based applications may be affected.
 
-To find an NDI device at a different IP address, enter its numeric IPv4 or
-IPv6 address in **NDI device IP** and click **Apply IP**. Wait a few seconds
-and select the discovered source. Clear the field and apply it to return to
-default discovery. To set which NDI groups are searched, click **NDI settings...**
-and choose **Groups settings...**. Enter one or more group names separated by
-commas. The default, `Public,Intrasight_Plus,IntraSight`, is set by `kDefaultNdiGroups`
-in `src\main.cpp` and is used until other groups are saved; **Default** in the
-dialog, or a blank field, restores it. Include `Public` if public sources are
+To find an NDI device at a different IP address, open the **Source** page, enter
+its numeric IPv4 or IPv6 address in **NDI device IP** and click **Apply IP**.
+Wait a few seconds and click the source in **Discovered sources** if it is not
+selected automatically. Clear the field and apply it to return to default
+discovery. To set which NDI groups are searched, enter one or more group names
+separated by commas in **NDI groups** and click **Apply**. The default,
+`Public,Intrasight_Plus,IntraSight`, is set by `kDefaultNdiGroups` in
+`src\main.cpp` and is used until other groups are saved; **Default**, or a blank
+field, restores it. Include `Public` if public sources are
 needed. The IP and groups do not change the device's network
 configuration. RTSP cameras are not currently supported.
 
 ### NDI device settings
 
-**NDI settings...** opens a menu with **Groups settings...** and **NDI device
-settings...**. **NDI device settings...** opens the web settings page of the
+**Open device web page** on the Source page opens the web settings page of the
 selected NDI device (`http://<source IP>/`) in the default browser. If no NDI
 source is selected yet, it opens the page for the applied **NDI device IP**
 instead. The device's own login, if any, applies.
@@ -128,14 +152,16 @@ device IP from an earlier version's `%APPDATA%\NDI-Recorder\settings.ini` is use
 The preview shows the selected source before and during recording. It displays
 "Waiting for video" when no recent frames are received. The recording timer
 starts when the first frame is written and remains visible after stopping.
-The bottom of the window shows the source resolution, frame rate and numeric
-IP when available, plus system-wide CPU, memory, disk activity and the busiest
-GPU engine. Disk activity can exceed 100% across multiple disks. Unavailable
-measurements are shown as N/A.
+The Source page shows the source resolution, frame rate and numeric IP when
+available. The meter bar at the bottom of every page shows system-wide CPU,
+memory, disk activity and the busiest GPU engine; the System page adds graphs
+of the last 90 seconds. Disk activity can exceed 100% across multiple disks.
+Unavailable measurements are shown as N/A.
 
-The system line also shows the free space on the recording drive. Below 20 GB
-it is marked LOW, and below 15 GB it is marked CRITICAL. After 10 seconds of
-recording, it estimates the time left from the file's growth.
+The meter bar and the System page also show the free space on the recording
+drive. Below 20 GB it is marked LOW, and below 15 GB it is marked STOP. After 10
+seconds of recording, the Record and System pages estimate the time left from
+the file's growth.
 
 ### Disk space protection
 
@@ -154,8 +180,8 @@ This version records video only. AVI files can be large.
 
 ### Recording frame rate
 
-**Record FPS** defaults to **15 FPS**. Alternatively, choose **Same as
-source**, **30 FPS**, **7.5 FPS**, or **Custom FPS**.
+**Record FPS** defaults to **15 FPS**. Alternatively, choose **Source**
+(same as source), **30**, **7.5**, or **Custom**.
 Custom FPS accepts 1 through 85 FPS with up to three decimal places, using a
 decimal point (for example, `12.5` or `29.97`). The selection is retained for
 subsequent recordings until the app closes and cannot be changed while recording.

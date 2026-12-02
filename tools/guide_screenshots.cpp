@@ -1,30 +1,17 @@
 // Renders the user-guide screenshots from the application's own window code.
-// Usage: guide-screenshots <sample-frame.png> <output-directory>
-// Writes main-screen.png, masking.png, settings.png and recording.png.
+// Usage: guide-screenshots <output-directory>
+// Writes main-screen.png, settings.png, masking.png and recording.png.
 #include "../src/main.cpp"
 
-#include <dwmapi.h>
 #include <iostream>
 
 using std::max;
 using std::min;
 #include <gdiplus.h>
 
-#pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "gdiplus.lib")
 
 namespace {
-
-constexpr wchar_t kShotClass[] = L"GuideScreenshotWindow";
-bool g_shotReady = false;
-
-LRESULT CALLBACK ShotProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == WM_SIZE && g_shotReady) {
-        LayoutControls(window);
-        return 0;
-    }
-    return DefWindowProcW(window, message, wParam, lParam);
-}
 
 void Pump(int milliseconds) {
     const ULONGLONG end = GetTickCount64() + milliseconds;
@@ -50,15 +37,35 @@ CLSID PngEncoder() {
     throw std::runtime_error("The PNG encoder is unavailable.");
 }
 
-std::shared_ptr<PreviewFrame> LoadFrame(const std::wstring& path) {
-    Gdiplus::Bitmap bitmap(path.c_str());
-    if (bitmap.GetLastStatus() != Gdiplus::Ok) throw std::runtime_error("Could not open the sample frame.");
-    const int width = static_cast<int>(bitmap.GetWidth());
-    const int height = static_cast<int>(bitmap.GetHeight());
+// A synthetic 1280x720 source picture: gradient, clock, circle and a QR-like pattern.
+std::shared_ptr<PreviewFrame> MakeSampleFrame() {
+    constexpr int width = 1280;
+    constexpr int height = 720;
+    Gdiplus::Bitmap bitmap(width, height, PixelFormat32bppARGB);
+    {
+        Gdiplus::Graphics graphics(&bitmap);
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+        Gdiplus::LinearGradientBrush background(Gdiplus::Point(0, 0), Gdiplus::Point(width, height),
+                                                Gdiplus::Color(255, 38, 64, 110), Gdiplus::Color(255, 150, 182, 210));
+        graphics.FillRectangle(&background, 0, 0, width, height);
+        Gdiplus::SolidBrush orange(Gdiplus::Color(255, 255, 165, 0));
+        graphics.FillEllipse(&orange, 170, 210, 330, 330);
+        Gdiplus::FontFamily family(L"Segoe UI");
+        Gdiplus::Font font(&family, 96, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush white(Gdiplus::Color(255, 255, 255, 255));
+        graphics.DrawString(L"12:34:56", -1, &font, Gdiplus::PointF(560, 90), &white);
+        Gdiplus::SolidBrush black(Gdiplus::Color(255, 0, 0, 0));
+        for (int y = 0; y < 9; ++y) {
+            for (int x = 0; x < 9; ++x) {
+                if ((x * 7 + y * 3 + x * y) % 3 != 0) graphics.FillRectangle(&black, 1080 + x * 16, 540 + y * 16, 16, 16);
+            }
+        }
+    }
     Gdiplus::BitmapData data{};
     const Gdiplus::Rect area(0, 0, width, height);
     if (bitmap.LockBits(&area, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &data) != Gdiplus::Ok) {
-        throw std::runtime_error("Could not read the sample frame.");
+        throw std::runtime_error("Could not draw the sample frame.");
     }
     auto frame = std::make_shared<PreviewFrame>();
     frame->width = width;
@@ -86,8 +93,6 @@ void ShowFrame(const std::shared_ptr<PreviewFrame>& source) {
         g_previewError.clear();
     }
     UpdateStreamInformation();
-    SetWindowTextW(g_performanceInfoControl,
-                   L"System: CPU 22% | Memory 35% | Disk active 1% | GPU busiest engine 2%");
     InvalidateRect(g_previewControl, nullptr, FALSE);
 }
 
@@ -136,106 +141,107 @@ void Capture(HWND window, const std::shared_ptr<PreviewFrame>& frame,
     SaveWindow(window, path, png);
 }
 
-void SetCombo(HWND combo, const wchar_t* text, int selection) {
-    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
-    SendMessageW(combo, CB_SETCURSEL, selection, 0);
+// Fixed system figures, so the screenshots do not show the load of the build machine.
+void ShowDemoSystemStatus(std::optional<double> bytesPerSecond) {
+    g_systemLoad = {22.0, 35.0, 4.0, 6.0};
+    g_diskStatus.root = L"D:\\";
+    g_diskStatus.freeBytes = 412 * kGigabyte;
+    g_diskStatus.totalBytes = 931 * kGigabyte;
+    g_diskStatus.level = DiskSpaceLevel::Ok;
+    g_diskStatus.bytesPerSecond = bytesPerSecond;
 }
 
-void Run(const std::wstring& framePath, const std::wstring& outputDirectory) {
+void Run(const std::wstring& outputDirectory) {
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&controls);
     const HINSTANCE instance = GetModuleHandleW(nullptr);
-
-    WNDCLASSW previewClass{};
-    previewClass.hInstance = instance;
-    previewClass.lpfnWndProc = PreviewProcedure;
-    previewClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    previewClass.lpszClassName = kPreviewClass;
-    WNDCLASSW shotClass{};
-    shotClass.hInstance = instance;
-    shotClass.lpfnWndProc = ShotProcedure;
-    shotClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    shotClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    shotClass.lpszClassName = kShotClass;
-    if (!RegisterClassW(&previewClass) || !RegisterClassW(&shotClass)) {
+    if (!RegisterWindowClasses(instance)) {
         throw std::runtime_error("Could not register the screenshot window classes.");
     }
-
-    HWND window = CreateWindowExW(0, kShotClass, kWindowTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                                  100, 60, 700, 795, nullptr, nullptr, instance, nullptr);
+    g_ndiSettings.deviceIp = L"172.22.2.2";
+    g_ndiSettings.groups = kDefaultNdiGroups;
+    HWND window = CreateWindowExW(0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                                  60, 40, 1180, 820, nullptr, nullptr, instance, nullptr);
     if (!window) throw std::runtime_error("Could not create the screenshot window.");
-    g_window = window;
-    CreateControls(window);
-    g_shotReady = true;
-    LayoutControls(window);
+    // Keep the demonstration figures instead of sampling this PC.
+    KillTimer(window, 1);
     ShowWindow(window, SW_SHOWNOACTIVATE);
 
-    const wchar_t* sourceName = L"PRO CONVERT (External NDI Frame Grabber)";
     NdiSource source;
-    source.name = sourceName;
+    source.name = L"PRO CONVERT (External NDI Frame Grabber)";
     source.ndiName = "PRO CONVERT (External NDI Frame Grabber)";
     source.address = "172.22.2.2:5961";
-    g_sources.push_back(source);
-    SetCombo(g_sourceControl, sourceName, 0);
+    NdiSource other;
+    other.name = L"INTRASIGHT-PLUS (Cath Lab 1)";
+    other.ndiName = "INTRASIGHT-PLUS (Cath Lab 1)";
+    other.address = "172.22.1.2:5961";
+    g_sources = {source, other};
+    for (const auto& item : g_sources) {
+        SendMessageW(g_sourceControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.name.c_str()));
+    }
+    SendMessageW(g_sourceControl, CB_SETCURSEL, 0, 0);
+    SyncSourceList();
     g_previewName = source.ndiName;
     g_previewAddress = source.address;
+    SetWindowTextW(g_pathControl, L"D:\\Recordings\\Rec_021226_1325.avi");
+    ShowDemoSystemStatus(std::nullopt);
 
-    const auto frame = LoadFrame(framePath);
+    const auto frame = MakeSampleFrame();
     const CLSID png = PngEncoder();
     const auto output = [&](const wchar_t* name) { return outputDirectory + L"\\" + name; };
 
+    SetPage(Page::Record);
     SetStatus(L"Press Start recording. Video only.");
     Capture(window, frame, output(L"main-screen.png"), png);
 
-    // Two masks over the clock and the QR code.
-    g_privacyMaskSource = source;
-    g_privacyMasks = {{0.41, 0.15, 0.61, 0.38}, {0.92, 0.85, 0.99, 0.97}};
-    UpdatePrivacyMaskControls();
-    SetStatus(L"Gray mask added. It will cover the full recording.");
-    Capture(window, frame, output(L"masking.png"), png);
-    ClearPrivacyMasks();
-
-    SetWindowTextW(g_pathControl, L"guide-demo.mp4");
-    SetWindowTextW(g_bitrateControl, L"8");
-    SendMessageW(g_frameRateControl, CB_SETCURSEL, kCustomFrameRate, 0);
-    SetWindowTextW(g_customFrameRateControl, L"10");
-    UpdateFrameRateControls();
-    SendMessageW(g_colorControl, CB_SETCURSEL, kColorMonochrome, 0);
-    g_monochromePreview = true;
-    SetStatus(L"Press Start recording. Video only.");
+    SetPage(Page::Settings);
     Capture(window, frame, output(L"settings.png"), png);
 
+    // Two masks over the clock and the QR-like pattern, and a third one being drawn.
+    SetPage(Page::Settings);
+    g_privacyMaskSource = source;
+    g_privacyMasks = {{0.42, 0.10, 0.83, 0.30}, {0.83, 0.73, 0.97, 0.96}};
+    g_drawingPrivacyMask = true;
+    g_dragPrivacyMask = PrivacyMask{0.12, 0.27, 0.40, 0.77};
+    UpdatePrivacyMaskControls();
+    SetStatus(L"Drag a rectangle over a private area in the preview. Up to 5 masks. Right-drag pans, wheel zooms.");
+    Capture(window, frame, output(L"masking.png"), png);
+    g_dragPrivacyMask.reset();
+    CancelMaskDrawing();
+
+    SetPage(Page::Record);
+    g_recordStart.store(GetTickCount64() - 761'000);
+    g_recordingPath = L"D:\\Recordings\\Rec_021226_1312.avi";
     g_recording = true;
     EnableRecordingControls(false);
     SetWindowTextW(g_recordControl, L"Stop recording");
-    SetWindowTextW(g_timerControl, L"Recording time: 00:00:08");
+    ShowDemoSystemStatus(3.2 * 1024 * 1024);
+    UpdateRecordingTimer();
     SetStatus(L"Recording video...");
     Capture(window, frame, output(L"recording.png"), png);
 
     g_recording = false;
-    DestroyWindow(window);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::cerr << "Usage: guide-screenshots <sample-frame.png> <output-directory>\n";
+    if (argc != 2) {
+        std::cerr << "Usage: guide-screenshots <output-directory>\n";
         return 2;
     }
-    const std::string frame = argv[1];
-    const std::string output = argv[2];
+    const std::string output = argv[1];
     Gdiplus::GdiplusStartupInput startup;
     ULONG_PTR token = 0;
     Gdiplus::GdiplusStartup(&token, &startup, nullptr);
     int result = 0;
     try {
-        Run(std::wstring(frame.begin(), frame.end()), std::wstring(output.begin(), output.end()));
+        Run(std::wstring(output.begin(), output.end()));
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;
     }
     Gdiplus::GdiplusShutdown(token);
-    return result;
+    // The demonstration window owns no NDI resources; skip WM_DESTROY, which shuts NDI down.
+    std::_Exit(result);
 }

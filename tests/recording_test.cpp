@@ -978,6 +978,127 @@ void CheckUserGuide(const std::wstring& guide) {
     }
 }
 
+bool Shown(HWND control) {
+    return (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE) != 0;
+}
+
+void Click(HWND window, int id) {
+    SendMessageW(window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), reinterpret_cast<LPARAM>(GetDlgItem(window, id)));
+}
+
+int Width(HWND control) {
+    RECT rect{};
+    GetWindowRect(control, &rect);
+    return rect.right - rect.left;
+}
+
+void CheckUserInterface() {
+    Require(NDIlib_initialize(), "Could not initialize NDI for the user interface check.");
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&controls);
+    Require(RegisterWindowClasses(GetModuleHandleW(nullptr)), "Could not register the application windows.");
+    const HWND window = CreateWindowExW(0, kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                                        0, 0, 1180, 820, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    Require(window != nullptr, "Could not create the application window.");
+
+    Require(g_page == Page::Record && Shown(g_previewControl) && Shown(g_recordControl) &&
+            !Shown(g_privacyMaskControl) && !Shown(g_pathControl),
+            "The Record page should show the preview and record button, without mask tools.");
+    Click(window, kRailControl + static_cast<int>(Page::Settings));
+    Require(g_page == Page::Settings && Shown(g_pathControl) && Shown(g_discoveryIpControl) &&
+            Shown(g_sourceListControl) && Shown(g_codecSettingsControl) &&
+            Shown(g_previewControl) && Shown(g_privacyMaskControl) &&
+            Shown(GetDlgItem(window, kOpenFolderControl)) && !Shown(g_recordControl) &&
+            !Shown(GetDlgItem(window, kSegmentControl + kSegmentBitrate * 10)),
+            "The Settings page should show all source and output settings and the preview.");
+
+    g_networkUp = false;
+    Require(CurrentBadge().text == L"NO NETWORK CONNECTION" && AccentColor() == kOrangeColor,
+            "A lost network connection was not shown in the header.");
+    g_networkUp = true;
+    g_connectionLost = true;
+    Require(CurrentBadge().text == L"NO NETWORK CONNECTION", "A lost NDI source was not shown in the header.");
+    g_connectionLost = false;
+    Require(CurrentBadge().text == L"NO SOURCE", "The header did not recover after the connection returned.");
+
+    Click(window, kSegmentControl + kSegmentFormat * 10 + 0);
+    Require(SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0) == 0 &&
+            ControlText(g_pathControl).find(L".mp4") != std::wstring::npos &&
+            Shown(GetDlgItem(window, kSegmentControl + kSegmentBitrate * 10)) && !Shown(g_codecSettingsControl),
+            "Choosing MP4 did not show the bitrate options and hide Codec settings.");
+    Click(window, kSegmentControl + kSegmentBitrate * 10 + kBitratePresetCount);
+    SetWindowTextW(g_customBitrateControl, L"12");
+    Require(g_customBitrate && ReadBitrateSelection(ControlText(g_bitrateControl)) == 12'000'000u,
+            "A custom MP4 bitrate was not used.");
+    Click(window, kSegmentControl + kSegmentBitrate * 10 + 2);
+    Require(!g_customBitrate && ReadBitrateSelection(ControlText(g_bitrateControl)) == 8'000'000u,
+            "The 8 Mbps preset was not selected.");
+    Click(window, kSegmentControl + kSegmentFormat * 10 + kFormatLagarith);
+    Require(!Shown(GetDlgItem(window, kSegmentControl + kSegmentBitrate * 10)) &&
+            Shown(g_codecSettingsControl) &&
+            ControlText(g_pathControl).find(L".avi") != std::wstring::npos,
+            "Choosing Lagarith did not disable the MP4 options.");
+    Click(window, kSegmentControl + kSegmentFrameRate * 10 + kCustomFrameRate);
+    SetWindowTextW(g_customFrameRateControl, L"12.5");
+    const auto rate = SelectedFrameRate();
+    Require(Shown(g_customFrameRateControl) && rate && rate->numerator == 125 && rate->denominator == 10,
+            "A custom recording frame rate was not used.");
+    Click(window, kSegmentControl + kSegmentColor * 10 + 0);
+    Require(!g_monochromePreview && SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == 0,
+            "Choosing source color did not update the selection.");
+    const LRESULT variable = SendMessageW(g_variableBitrateControl, BM_GETCHECK, 0, 0);
+    Click(window, kVariableBitrateControl);
+    Require(SendMessageW(g_variableBitrateControl, BM_GETCHECK, 0, 0) != variable,
+            "The variable bitrate box did not toggle.");
+
+    Click(window, kRailControl + static_cast<int>(Page::Record));
+    const int before = Width(g_previewControl);
+    const POINT grip{(g_layout.splitter.left + g_layout.splitter.right) / 2,
+                     (g_layout.splitter.top + g_layout.splitter.bottom) / 2};
+    SendMessageW(window, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(grip.x, grip.y));
+    SendMessageW(window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(grip.x - 80, grip.y));
+    SendMessageW(window, WM_LBUTTONUP, 0, MAKELPARAM(grip.x - 80, grip.y));
+    const int narrower = Width(g_previewControl);
+    Require(narrower > before - 100 && narrower < before - 60, "Dragging the splitter did not resize the preview.");
+    SendMessageW(window, WM_LBUTTONDBLCLK, MK_LBUTTON,
+                 MAKELPARAM((g_layout.splitter.left + g_layout.splitter.right) / 2, grip.y));
+    Require(g_sideCollapsed && !Shown(g_recordControl) && Width(g_previewControl) > before,
+            "Double-clicking the splitter did not hide the side panel.");
+    SendMessageW(window, WM_LBUTTONDBLCLK, MK_LBUTTON,
+                 MAKELPARAM((g_layout.splitter.left + g_layout.splitter.right) / 2, grip.y));
+    Require(!g_sideCollapsed && Shown(g_recordControl) && Width(g_previewControl) == narrower,
+            "Double-clicking the splitter again did not restore the side panel.");
+
+    g_privacyMasks = {{0.1, 0.1, 0.2, 0.2}, {0.3, 0.3, 0.4, 0.4}};
+    UpdatePrivacyMaskControls();
+    Require(ControlText(g_privacyMaskControl) == L"Draw mask (2/5)", "The mask button did not show the mask count.");
+    NdiSource demo;
+    demo.name = L"Demo source";
+    demo.ndiName = "Demo source";
+    g_sources = {demo};
+    SendMessageW(g_sourceControl, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(demo.name.c_str()));
+    SendMessageW(g_sourceControl, CB_SETCURSEL, 0, 0);
+    g_privacyMaskSource = demo;
+    Click(window, kRailControl + static_cast<int>(Page::Settings));
+    Click(window, kPrivacyMaskControl);
+    Require(g_drawingPrivacyMask, "Draw mask did not start drawing on the Settings page.");
+    Click(window, kRailControl + static_cast<int>(Page::Record));
+    Require(!g_drawingPrivacyMask, "Leaving the Settings page did not cancel mask drawing.");
+
+    g_recording = true;
+    EnableRecordingControls(false);
+    Require(g_page == Page::Record && !IsWindowEnabled(g_railControls[static_cast<size_t>(Page::Settings)]),
+            "Recording should lock the Settings page.");
+    Click(window, kRailControl + static_cast<int>(Page::Settings));
+    Require(g_page == Page::Record, "The locked Settings page opened during recording.");
+    g_recording = false;
+    EnableRecordingControls(true);
+    Require(IsWindowEnabled(g_railControls[static_cast<size_t>(Page::Settings)]),
+            "The Settings page was not unlocked after recording.");
+    ClearPrivacyMasks();
+    DestroyWindow(window);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -998,6 +1119,12 @@ int main(int argc, char** argv) {
                 CheckNdiGroupDiscovery();
                 MFShutdown();
                 std::cout << "NDI device page and settings checks passed.\n";
+                return 0;
+            }
+            if (argc > 1 && std::string(argv[1]) == "--ui") {
+                CheckUserInterface();
+                MFShutdown();
+                std::cout << "User interface checks passed.\n";
                 return 0;
             }
             if (argc > 1 && std::string(argv[1]) == "--frame-rate") {
