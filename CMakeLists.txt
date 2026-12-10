@@ -69,7 +69,7 @@ function(configure_recorder target)
 endfunction()
 
 # Output: <build>/<config>/NDI-Recorder/NDI-Recorder.exe with the NDI runtime and user guide.
-add_executable(ndi-recorder WIN32 src/main.cpp)
+add_executable(ndi-recorder WIN32 src/main.cpp src/app.rc)
 set_target_properties(ndi-recorder PROPERTIES
     OUTPUT_NAME "NDI-Recorder"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/NDI-Recorder")

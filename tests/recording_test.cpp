@@ -1021,6 +1021,11 @@ void CheckUserInterface() {
     g_connectionLost = false;
     Require(CurrentBadge().text == L"NO SOURCE", "The header did not recover after the connection returned.");
 
+    Require(ControlText(GetDlgItem(window, kSegmentControl + kSegmentFormat * 10 + kFormatLagarith)) ==
+                L"AVI (compressed Lagarith)" &&
+            ControlText(GetDlgItem(window, kSegmentControl + kSegmentFormat * 10 + kFormatAvi)) ==
+                L"AVI (uncompressed)",
+            "The AVI format options should identify their compression.");
     Click(window, kSegmentControl + kSegmentFormat * 10 + 0);
     Require(SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0) == 0 &&
             ControlText(g_pathControl).find(L".mp4") != std::wstring::npos &&

@@ -50,7 +50,7 @@
     <li><a href="#record">Recording a video</a></li>
     <li><a href="#existing">When the file already exists</a></li>
     <li><a href="#ndisettings">NDI device settings</a></li>
-    <li><a href="#status">Status and system information</a></li>
+    <li><a href="#status">Status and disk space</a></li>
     <li><a href="#build">Build number</a></li>
     <li><a href="#troubleshooting">Troubleshooting</a></li>
   </ol>
@@ -66,38 +66,35 @@
   </figure>
   <table>
     <tr><th>Part</th><th>Purpose</th></tr>
-    <tr><td>Icon rail</td><td><span class="ui">Record</span>, <span class="ui">Source</span>, <span class="ui">Output</span>, <span class="ui">Masks</span> and <span class="ui">System</span> pages. <span class="ui">Help</span> opens this guide; you can also press <kbd>F1</kbd>.</td></tr>
+    <tr><td>Icon rail</td><td><span class="ui">Record</span> and <span class="ui">Settings</span> pages. <span class="ui">Help</span> opens this guide; you can also press <kbd>F1</kbd>.</td></tr>
     <tr><td>Header</td><td>The selected source and its IP address, the date and time, and the recording time while recording.</td></tr>
     <tr><td>State line and badge</td><td>The line under the header and its badge show the state: green <b>READY</b>, amber <b>NO SOURCE</b>, red <b>RECORDING</b>, and cyan <b>DRAWING MASK</b>.</td></tr>
-    <tr><td>Splitter</td><td>On the Record and Masks pages, drag the thin bar between the preview and the side panel to make the preview bigger or smaller. Double-click it to hide the side panel and show the preview at full width; double-click again to bring the panel back.</td></tr>
+    <tr><td>Splitter</td><td>On the Record page, drag the thin bar between the preview and the side panel to make the preview bigger or smaller. Double-click it to hide the side panel and show the preview at full width; double-click again to bring the panel back.</td></tr>
     <tr><td>Status line</td><td>The line marked <b>i</b> shows what the app is doing: connecting, recording, saved, or an error message.</td></tr>
-    <tr><td>Meter bar</td><td>CPU, memory, disk and GPU load and the free space on the recording drive (see <a href="#status">Status and system information</a>).</td></tr>
+    <tr><td>Meter bar</td><td>CPU, memory, disk and GPU load and the free space on the recording drive (see <a href="#status">Status and disk space</a>).</td></tr>
   </table>
 </section>
 
 <section id="sources">
   <h2>2. Connecting to an NDI source</h2>
-  <figure>
-    <img src="images/source.png" alt="Source page with the NDI device IP, NDI groups and the list of discovered sources">
-    <figcaption>Figure 2 – The Source page.</figcaption>
-  </figure>
+  <p>The <span class="ui">NDI device</span> and <span class="ui">Source</span> cards are on the left of the <span class="ui">Settings</span> page (see Figure 2).</p>
   <ol>
-    <li>Click <span class="ui">Source</span> in the icon rail.</li>
-    <li>Type the device IP address (for example <code>172.22.2.2</code>) in <span class="ui">NDI device IP</span> and click <span class="ui">Apply IP</span>. The app searches for that device; after a few seconds its NDI sources appear in <b>Discovered sources</b> together with the automatically discovered sources. To go back to automatic discovery only, clear the field and click <span class="ui">Apply IP</span> again.</li>
-    <li>The source that matches the device IP is selected automatically. To record another one, click it in the list. The selected source is highlighted, and the small preview shows its picture.</li>
+    <li>Click <span class="ui">Settings</span> in the icon rail.</li>
+    <li>Type the device IP address (for example <code>172.22.2.2</code>) in <span class="ui">NDI device IP</span> and click <span class="ui">Apply IP</span>. The app searches for that device; after a few seconds its NDI sources appear in the <span class="ui">Source</span> list together with the automatically discovered sources. To go back to automatic discovery only, clear the field and click <span class="ui">Apply IP</span> again.</li>
+    <li>The source that matches the device IP is selected automatically. To record another one, choose it in the <span class="ui">Source</span> list. The preview shows its picture.</li>
     <li>If the source does not appear, check the IP address and the network, then click <span class="ui">Refresh</span>.</li>
   </ol>
   <h3>NDI groups</h3>
-  <p><span class="ui">NDI groups</span> sets the groups that are searched for sources. Enter comma-separated names and click <span class="ui">Apply</span>. The default is <code>Public,Intrasight_Plus,IntraSight</code>; <span class="ui">Default</span> enters it again, and a blank field also uses it. Include <code>Public</code> to find public sources.</p>
-  <p>The NDI device IP and groups you apply are saved in <code>settings.ini</code> next to the application, so they stay with the folder when you copy it. The <b>Status</b> card shows the video format and IP address of the selected source, the number of sources found, and whether the preview is receiving video.</p>
+  <p><span class="ui">NDI groups</span> sets the groups that are searched for sources. Enter comma-separated names and click <span class="ui">Apply</span>. The default is <code>Public,Intrasight_Plus,IntraSight</code>; <span class="ui">Use default groups</span> enters it again, and a blank field also uses it. Include <code>Public</code> to find public sources.</p>
+  <p>The NDI device IP and groups you apply are saved in <code>settings.ini</code> next to the application, so they stay with the folder when you copy it. The <span class="ui">Source</span> card shows the video format, source IP address, connection state and the time since the last frame, and how many sources were found.</p>
 </section>
 
 <section id="settings">
   <h2>3. Recording settings</h2>
-  <p>Click <span class="ui">Output</span> in the icon rail. The selected option in each group is highlighted.</p>
+  <p>Click <span class="ui">Settings</span> in the icon rail. <span class="ui">Save to</span> is on the left; <span class="ui">Format</span>, <span class="ui">Record FPS</span> and <span class="ui">Color</span> are in the panel under the preview. The selected option in each group is highlighted.</p>
   <figure>
-    <img src="images/settings.png" alt="Output page: Save to, format, bitrate, Lagarith codec options, Record FPS and color">
-    <figcaption>Figure 3 – The Output page with the default settings: AVI (Lagarith), 15 FPS, monochrome.</figcaption>
+    <img src="images/settings.png" alt="Settings page: NDI device, source, Save to, preview, format, Record FPS and color">
+    <figcaption>Figure 2 – The Settings page with the default settings: AVI (compressed Lagarith), 15 FPS, monochrome.</figcaption>
   </figure>
 
   <h3>Save to</h3>
@@ -106,18 +103,18 @@
   <h3>Format</h3>
   <table>
     <tr><th>Format</th><th>When to use it</th></tr>
-    <tr><td>AVI (Lagarith)</td><td>Lossless compression (exact pixels, smaller than uncompressed). Requires the Lagarith codec to be installed. This is the default.</td></tr>
-    <tr><td>AVI</td><td>Uncompressed. Exact pixels, no compression. Very large files – needs a fast disk.</td></tr>
+    <tr><td>AVI (compressed Lagarith)</td><td>Lossless compression (exact pixels, smaller than uncompressed). Requires the Lagarith codec to be installed. This is the default.</td></tr>
+    <tr><td>AVI (uncompressed)</td><td>Exact pixels, no compression. Very large files – needs a fast disk.</td></tr>
     <tr><td>MP4 H.264</td><td>Small files that play everywhere.</td></tr>
     <tr><td>MP4 HEVC</td><td>H.265: about half the size of H.264 at the same quality. Requires an HEVC-capable player.</td></tr>
   </table>
 
   <h3>Bitrate</h3>
-  <p>For MP4 formats only; the buttons are greyed out for AVI. Choose <b>Auto</b>, <b>4</b>, <b>8</b>, <b>16</b> or <b>40</b> Mbps, or <b>Custom</b> and type your own value from <b>1 to 1000</b> Mbps in the box below. A higher bitrate gives better quality and larger files. <b>Auto</b> lets the encoder choose the bitrate.</p>
+  <p>For MP4 formats only; the Bitrate row appears when you choose H.264 or HEVC. Choose <b>Auto</b>, <b>4</b>, <b>8</b>, <b>16</b> or <b>40</b> Mbps, or <b>Custom</b> and type your own value from <b>1 to 1000</b> Mbps in the box next to it. A higher bitrate gives better quality and larger files. <b>Auto</b> lets the encoder choose the bitrate.</p>
   <p><b>Variable bitrate</b> (VBR): when ticked, the bitrate is a target that changes with the picture content, with the chosen value as the average. When unticked, the bitrate is constant (CBR). This option has no effect when <b>Auto</b> is selected.</p>
 
   <h3>Lagarith codec</h3>
-  <p>The <b>Lagarith codec</b> card shows the codec's current options. Click <span class="ui">Codec settings...</span> to change them in the codec's own dialog. These options are stored by the codec for your Windows user and are shared by every program that uses Lagarith.</p>
+  <p>When <b>AVI (compressed Lagarith)</b> is selected, <span class="ui">Codec settings...</span> appears next to the format buttons. Click it to change the codec options in the codec's own dialog. These options are stored by the codec for your Windows user and are shared by every program that uses Lagarith.</p>
 
   <h3>Record FPS</h3>
   <table>
@@ -135,23 +132,23 @@
   </table>
 
   <h3>Default settings</h3>
-  <p><span class="ui">Default settings</span>, at the bottom of the Output page, restores the built-in defaults after you confirm: NDI device IP <code>172.22.2.2</code>, NDI groups <code>Public,Intrasight_Plus,IntraSight</code>, format AVI (Lagarith), bitrate Auto with Variable off, Record FPS 15, color Monochrome 8-bit (green channel), and the Lagarith codec options (Enable Null Frames off, Always Suggest RGB for Output on, Use Multithreading on, Prevent Upsampling When Decoding off, Mode RGB). The save folder and file name are not changed.</p>
-  <div class="note">The Source, Output and Masks pages are locked while recording. Stop the recording first.</div>
+  <p><span class="ui">Default settings</span>, at the bottom of the left column of the Settings page, restores the built-in defaults after you confirm: NDI device IP <code>172.22.2.2</code>, NDI groups <code>Public,Intrasight_Plus,IntraSight</code>, format AVI (compressed Lagarith), bitrate Auto with Variable off, Record FPS 15, color Monochrome 8-bit (green channel), and the Lagarith codec options (Enable Null Frames off, Always Suggest RGB for Output on, Use Multithreading on, Prevent Upsampling When Decoding off, Mode RGB). The save folder and file name are not changed.</p>
+  <div class="note">The Settings page is locked while recording. Stop the recording first.</div>
 </section>
 
 <section id="anonymization">
   <h2>4. Masking private information</h2>
   <ol>
     <li>Select the source you plan to record and wait for its live preview.</li>
-    <li>Click <span class="ui">Masks</span> in the icon rail, then <span class="ui">Draw mask</span>. The state line turns cyan. Drag a rectangle over the private area in the video picture. Drag inside the picture, not the black bars around it.</li>
+    <li>Click <span class="ui">Settings</span> in the icon rail, then <span class="ui">Draw mask</span> under the preview. The state line turns cyan. Drag a rectangle over the private area in the video picture. Drag inside the picture, not the black bars around it.</li>
     <li>To zoom in for small areas, use the mouse wheel or <span class="ui">+</span>. Right-drag to pan the picture while zoomed, and click <span class="ui">Fit</span> to see the whole picture again. Masks stay aligned while zooming.</li>
-    <li>To cover more areas, drag another rectangle, up to five masks. To stop adding masks, click <span class="ui">Cancel drawing</span> or press <kbd>Esc</kbd>.</li>
-    <li>The <b>Privacy masks</b> list shows each mask's position and size in source pixels. Click <b>×</b> next to a mask to remove it, or <span class="ui">Clear all</span> to remove all masks.</li>
+    <li>To cover more areas, drag another rectangle, up to five masks. The button shows how many masks are used, for example <span class="ui">Draw mask (2/5)</span>. To stop adding masks, click <span class="ui">Cancel drawing</span> or press <kbd>Esc</kbd>.</li>
+    <li>To remove all masks, click <span class="ui">Clear masks</span>.</li>
     <li>Check that every private area is fully covered by a gray rectangle before you start recording.</li>
   </ol>
   <figure>
-    <img src="images/masking.png" alt="Masks page with two gray masks and a third one being drawn">
-    <figcaption>Figure 4 – Two masks drawn over private areas and a third one being drawn.</figcaption>
+    <img src="images/masking.png" alt="Settings page with two gray masks and a third one being drawn">
+    <figcaption>Figure 3 – Two masks drawn over private areas and a third one being drawn.</figcaption>
   </figure>
   <div class="warn"><b>Important:</b> masks are permanently applied to every frame in the saved recording; the covered original pixels are not included in the output. Masks stay at the same source position and do not follow moving content. Changing the video source clears the masks.</div>
 </section>
@@ -160,12 +157,12 @@
   <h2>5. Recording a video</h2>
   <ol>
     <li>Choose the source and settings as described above. If needed, add privacy masks before recording and check that they fully cover the private information in the preview.</li>
-    <li>On the <span class="ui">Record</span> page, click the round red button (<span class="ui">Start recording</span>). The state line, badge and preview border turn red, the timer starts, and the Source, Output and Masks pages are locked.</li>
+    <li>On the <span class="ui">Record</span> page, click the round red button (<span class="ui">Start recording</span>). The state line, badge and preview border turn red, the timer starts, and the Settings page is locked.</li>
     <li>Click the button again (<span class="ui">Stop recording</span>) to finish. The status line shows <i>Recording saved.</i></li>
   </ol>
   <figure>
     <img src="images/recording.png" alt="Recording in progress with the recording timer running">
-    <figcaption>Figure 5 – Recording in progress. The summary shows the free space and the estimated time left.</figcaption>
+    <figcaption>Figure 4 – Recording in progress. The summary shows the free space and the estimated time left.</figcaption>
   </figure>
   <div class="note">NDI-Recorder records video only (no audio).</div>
 </section>
@@ -175,7 +172,7 @@
   <p>If a file with the same name already exists when you start recording, NDI-Recorder asks what to do:</p>
   <figure>
     <img src="images/file-exists.png" alt="Dialog: Output file already exists">
-    <figcaption>Figure 6 – Output file already exists.</figcaption>
+    <figcaption>Figure 5 – Output file already exists.</figcaption>
   </figure>
   <table>
     <tr><th>Button</th><th>Result</th></tr>
@@ -190,27 +187,17 @@
   <h2>7. NDI device settings</h2>
   <p>Many NDI devices (for example converters and cameras) have their own settings web page. To open it:</p>
   <ol>
-    <li>Click <span class="ui">Source</span> in the icon rail and wait for the preview, so the <b>Status</b> card shows the source IP.</li>
-    <li>Click <span class="ui">Open device web page</span>. The device's web page (for example <code>http://172.22.2.2/</code>) opens in your default web browser.</li>
+    <li>Click <span class="ui">Settings</span> in the icon rail and wait for the preview, so the <span class="ui">Source</span> card shows the source IP.</li>
+    <li>Click <span class="ui">Device web page</span>. The device's web page (for example <code>http://172.22.2.2/</code>) opens in your default web browser.</li>
     <li>Log in with the device's own username and password if it asks for them, and change the settings there.</li>
   </ol>
   <p>If no NDI source is selected yet, the button opens the page for the applied <span class="ui">NDI device IP</span>. If neither is available, the app shows a message instead.</p>
 </section>
 
 <section id="status">
-  <h2>8. Status and system information</h2>
-  <p>The meter bar at the bottom of every page shows CPU, memory, disk activity, the busiest GPU engine, and the free space on the recording drive. The <span class="ui">System</span> page shows the same figures in more detail and stays available while recording.</p>
-  <figure>
-    <img src="images/system.png" alt="System page with load graphs, the recording drive and stream details">
-    <figcaption>Figure 7 – The System page during a recording.</figcaption>
-  </figure>
-  <table>
-    <tr><th>Item</th><th>Shows</th></tr>
-    <tr><td>Load graphs</td><td>CPU, memory, disk and GPU load over the last 90 seconds. If the disk or CPU stays near 100%, use a compressed format or a lower frame rate.</td></tr>
-    <tr><td>Recording drive</td><td>Free space on the recording drive, on a 0–100 GB scale with the limits marked. Yellow <b>LOW</b> below 20 GB, red <b>STOP</b> below 15 GB. While recording, shows the write rate and the time left before recording stops.</td></tr>
-    <tr><td>Stream</td><td>Source resolution and frame rate, and the recording frame rate, color, format and number of masks.</td></tr>
-    <tr><td>Network</td><td>Selected source and its IP address, the NDI device IP and the NDI groups.</td></tr>
-  </table>
+  <h2>8. Status and disk space</h2>
+  <p>The meter bar at the bottom of every page shows CPU, memory, disk activity, the busiest GPU engine, and the free space on the recording drive. The free space turns yellow with <b>LOW</b> below 20 GB and red with <b>STOP</b> below 15 GB. If the disk or CPU stays near 100%, use a compressed format or a lower frame rate.</p>
+  <p>The summary on the <span class="ui">Record</span> page shows the format, Record FPS, color, number of privacy masks, the folder and the free space. While recording, the free space is followed by the estimated time left before recording stops.</p>
   <p>Recording cannot start when the recording drive has less than 15 GB free, and it stops automatically when free space falls below 15 GB. If the folder is on the Windows system drive, the app asks for confirmation before starting.</p>
 </section>
 
@@ -223,11 +210,11 @@
   <h2>10. Troubleshooting</h2>
   <table>
     <tr><th>Problem</th><th>What to try</th></tr>
-    <tr><td>Badge shows NO SOURCE, or the source is not in the list</td><td>Open the <span class="ui">Source</span> page and click <span class="ui">Refresh</span>. For NDI on another subnet, enter its IP and click <span class="ui">Apply IP</span>. Check the NDI groups, that the device is sending NDI, and that the PC and the device are on a reachable network.</td></tr>
+    <tr><td>Badge shows NO SOURCE, or the source is not in the list</td><td>Open the <span class="ui">Settings</span> page and click <span class="ui">Refresh</span>. For NDI on another subnet, enter its IP and click <span class="ui">Apply IP</span>. Check the NDI groups, that the device is sending NDI, and that the PC and the device are on a reachable network.</td></tr>
     <tr><td>"Enter a numeric IPv4 or IPv6 address"</td><td>Use a numeric address such as <code>192.168.1.20</code>, not a host name.</td></tr>
     <tr><td>Bitrate or Custom FPS error</td><td>A custom bitrate must be 1–1000 Mbps; Custom FPS must be 1–85.</td></tr>
     <tr><td>"Lagarith unavailable"</td><td>Install the Lagarith codec from the <code>lagarith</code> folder, or choose another format.</td></tr>
-    <tr><td>Recording drops frames or stutters</td><td>Check the <span class="ui">System</span> page. Use MP4, a lower Record FPS, or save to a faster local disk.</td></tr>
+    <tr><td>Recording drops frames or stutters</td><td>Check the meter bar for CPU, disk and GPU load. Use MP4, a lower Record FPS, or save to a faster local disk.</td></tr>
   </table>
 </section>
 

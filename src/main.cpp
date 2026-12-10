@@ -124,7 +124,7 @@ constexpr int kFormatLagarith = 3;
 
 // Default settings, used at startup and by the "Default settings" button.
 // Combo box values are list positions:
-//   format:     0 = MP4 (H.264), 1 = AVI (uncompressed), 2 = MP4 (HEVC), 3 = AVI (Lagarith)
+//   format:     0 = MP4 (H.264), 1 = AVI (uncompressed), 2 = MP4 (HEVC), 3 = AVI (compressed Lagarith)
 //   bitrate:    0 = Auto, 1 = 4 Mbps, 2 = 8 Mbps, 3 = 16 Mbps, 4 = 40 Mbps
 //   frame rate: 0 = Same as source, 1 = 30 FPS, 2 = 15 FPS, 3 = 7.5 FPS, 4 = Custom
 //   color:      0 = Source color, 1 = Monochrome
@@ -2766,7 +2766,7 @@ void RestoreDefaultSettings() {
         L"Restore the default settings?\n\n"
         L"NDI device IP:\t") + kDefaultDeviceIp + L"\n"
         L"NDI groups:\t" + kDefaultNdiGroups + L"\n"
-        L"Format:\t\tAVI (Lagarith)\n"
+        L"Format:\t\tAVI (compressed Lagarith)\n"
         L"Bitrate:\t\tAuto, variable off\n"
         L"Record FPS:\t15 FPS\n"
         L"Color:\t\tMonochrome 8-bit (green channel)\n"
@@ -3057,7 +3057,7 @@ std::wstring FormatDuration(double seconds) {
 
 std::wstring FormatName() {
     static const wchar_t* const names[] = {
-        L"MP4 (H.264)", L"AVI (uncompressed)", L"MP4 (H.265/HEVC)", L"AVI (Lagarith)"};
+        L"MP4 (H.264)", L"AVI (uncompressed)", L"MP4 (H.265/HEVC)", L"AVI (compressed Lagarith)"};
     const LRESULT index = SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0);
     return index >= 0 && index < 4 ? names[index] : L"-";
 }
@@ -3423,7 +3423,7 @@ void CreateControls(HWND window) {
     // Hidden selections: the option buttons and the source list read and write these.
     g_sourceControl = CreateStateCombo(window, kSourceControl, CBS_DROPDOWNLIST, {}, -1);
     g_formatControl = CreateStateCombo(window, kFormatControl, CBS_DROPDOWNLIST,
-        {L"MP4 (H.264)", L"AVI (uncompressed)", L"MP4 (H.265/HEVC)", L"AVI (Lagarith)"}, kDefaultFormat);
+        {L"MP4 (H.264)", L"AVI (uncompressed)", L"MP4 (H.265/HEVC)", L"AVI (compressed Lagarith)"}, kDefaultFormat);
     g_bitrateControl = CreateStateCombo(window, kBitrateControl, CBS_DROPDOWN | CBS_AUTOHSCROLL,
         {kAutoBitrateLabel, kBitratePresets[0].label, kBitratePresets[1].label, kBitratePresets[2].label,
          kBitratePresets[3].label}, kDefaultBitrate);
@@ -3454,7 +3454,7 @@ void CreateControls(HWND window) {
     CreateUiButton(window, L"Apply IP", kApplyIpControl, ButtonKind::Normal, kCardColor);
     g_groupsControl = CreateUiEdit(window, g_ndiSettings.groups.c_str(), kGroupsControl, 1023);
     CreateUiButton(window, L"Apply", kApplyGroupsControl, ButtonKind::Normal, kCardColor);
-    CreateUiButton(window, L"Default", kDefaultGroupsControl, ButtonKind::Ghost, kCardColor);
+    CreateUiButton(window, L"Use default groups", kDefaultGroupsControl, ButtonKind::Ghost, kCardColor);
     g_sourceListControl = CreateUiButton(window, L"", kSourceListControl, ButtonKind::SourcePicker, kCardColor);
     CreateUiButton(window, L"Refresh", kRefreshControl, ButtonKind::Normal, kCardColor);
     CreateUiButton(window, L"Device web page", kDevicePageControl, ButtonKind::Normal, kCardColor);
@@ -3467,7 +3467,8 @@ void CreateControls(HWND window) {
     g_pathControl = CreateUiEdit(window, (GenerateRecordingFileName() + L".avi").c_str(), kPathControl, 0);
     CreateUiButton(window, L"Browse...", kBrowseControl, ButtonKind::Normal, kCardColor);
     CreateUiButton(window, L"Open folder", kOpenFolderControl, ButtonKind::Normal, kCardColor);
-    CreateSegments(window, kSegmentFormat, {{L"Lagarith", kFormatLagarith}, {L"AVI", kFormatAvi},
+    CreateSegments(window, kSegmentFormat, {{L"AVI (compressed Lagarith)", kFormatLagarith},
+                                            {L"AVI (uncompressed)", kFormatAvi},
                                             {L"H.264", 0}, {L"HEVC", kFormatHevc}});
     CreateSegments(window, kSegmentBitrate, {{L"Auto", 0}, {L"4", 1}, {L"8", 2}, {L"16", 3}, {L"40", 4},
                                              {L"Custom", kBitratePresetCount}});
@@ -3608,9 +3609,9 @@ void LayoutControls(HWND window) {
         const RECT groupsBox{device.left + 16, device.top + 106, device.right - 16 - 84, device.top + 136};
         field(g_groupsControl, groupsBox);
         button(kApplyGroupsControl, {groupsBox.right + 8, groupsBox.top, device.right - 16, groupsBox.bottom});
-        button(kDefaultGroupsControl, {device.left + 16, device.top + 146, device.left + 96, device.top + 174});
-        label(L"Blank IP = automatic discovery only", {device.left + 106, device.top + 146, device.right - 16,
-              device.top + 174}, g_fonts.note, kMutedColor);
+        button(kDefaultGroupsControl, {device.left + 16, device.top + 146, device.left + 150, device.top + 174});
+        label(L"Blank IP = automatic discovery only", {device.left + 160, device.top + 143, device.right - 12,
+              device.bottom - 4}, g_fonts.note, kMutedColor, DT_LEFT | DT_WORDBREAK);
 
         button(kDefaultSettingsControl, {l0, sBottom - 34, l1, sBottom});
         const RECT save = card({l0, sBottom - 34 - gap - 122, l1, sBottom - 34 - gap}, L"Save to");
@@ -3636,8 +3637,10 @@ void LayoutControls(HWND window) {
         const bool customFps = SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) == kCustomFrameRate;
         const int rows = mp4 ? 3 : 2;
         const int rowHeight = 28;
+        const int formatRowHeight = 36;
         const int rowGap = 8;
-        const RECT options = card({r0, sBottom - (24 + rows * rowHeight + (rows - 1) * rowGap), r1, sBottom}, L"");
+        const int optionsHeight = 24 + formatRowHeight + (rows - 1) * (rowHeight + rowGap);
+        const RECT options = card({r0, sBottom - optionsHeight, r1, sBottom}, L"");
         const int keyLeft = options.left + 16;
         const int valueLeft = options.left + 112;
         const int extraWidth = 120;
@@ -3647,9 +3650,9 @@ void LayoutControls(HWND window) {
             label(text, {x, y, x + width, y + rowHeight}, g_fonts.caption, RGB(138, 138, 138));
         };
         key(L"FORMAT", keyLeft, 92);
-        segments(kSegmentFormat, {valueLeft, y, extraLeft - 10, y + rowHeight});
-        if (format == kFormatLagarith) place(g_codecSettingsControl, {extraLeft, y, options.right - 16, y + rowHeight});
-        y += rowHeight + rowGap;
+        segments(kSegmentFormat, {valueLeft, y, extraLeft - 10, y + formatRowHeight});
+        if (format == kFormatLagarith) place(g_codecSettingsControl, {extraLeft, y, options.right - 16, y + formatRowHeight});
+        y += formatRowHeight + rowGap;
         if (mp4) {
             key(L"BITRATE", keyLeft, 92);
             int segmentsRight = extraLeft - 10;
@@ -3863,7 +3866,10 @@ void DrawUiButton(const DRAWITEMSTRUCT& item) {
         const COLORREF color = disabled ? RGB(85, 85, 85) : (on ? kSelectedTextColor : RGB(187, 187, 187));
         FillColor(dc, rect, fill);
         FrameColor(dc, rect, border);
-        DrawTextIn(dc, text, rect, g_fonts.normal, color, centered);
+        const UINT textFormat = button.group == kSegmentFormat
+            ? DT_CENTER | DT_VCENTER | DT_WORDBREAK
+            : centered;
+        DrawTextIn(dc, text, rect, g_fonts.normal, color, textFormat);
         return;
     }
     default:
@@ -4536,6 +4542,11 @@ bool RegisterWindowClasses(HINSTANCE instance) {
     windowClass.lpfnWndProc = WindowProcedure;
     windowClass.hInstance = instance;
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    // The icon resource (src\app.rc) exists only in NDI-Recorder.exe; the test and tool builds fall back to the default.
+    windowClass.hIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    windowClass.hIconSm = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     windowClass.hbrBackground = SolidBrush(kWindowColor);
     windowClass.lpszClassName = kWindowClass;
     WNDCLASSEXW previewClass{};
