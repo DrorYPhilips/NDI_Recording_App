@@ -1,6 +1,6 @@
 // Renders the user-guide screenshots from the application's own window code.
 // Usage: guide-screenshots <output-directory>
-// Writes main-screen.png, settings.png, masking.png and recording.png.
+// Writes main-screen.png, calibrate.png, calibrating.png, settings.png, masking.png and recording.png.
 #include "../src/main.cpp"
 
 #include <iostream>
@@ -96,6 +96,34 @@ void ShowFrame(const std::shared_ptr<PreviewFrame>& source) {
     InvalidateRect(g_previewControl, nullptr, FALSE);
 }
 
+// The same picture as the calibration video: its green channel as luma, like a monochrome grabber.
+std::shared_ptr<grabber::GrayFrame> MakeGrayFrame(const PreviewFrame& source) {
+    auto gray = std::make_shared<grabber::GrayFrame>();
+    gray->width = source.width;
+    gray->height = source.height;
+    gray->stride = (source.width + 3) & ~3;
+    gray->pixels.assign(static_cast<size_t>(gray->stride) * source.height, 0);
+    for (int y = 0; y < source.height; ++y) {
+        for (int x = 0; x < source.width; ++x) {
+            const uint8_t value = source.pixels[(static_cast<size_t>(y) * source.width + x) * 4 + 1];
+            gray->pixels[static_cast<size_t>(y) * gray->stride + x] = value;
+            ++gray->histogram[value];
+        }
+    }
+    return gray;
+}
+
+void ShowCalibrationFrame(const std::shared_ptr<grabber::GrayFrame>& source) {
+    auto frame = std::make_shared<grabber::GrayFrame>(*source);
+    frame->received = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(g_calSession.mutex);
+        g_calSession.frame = frame;
+        g_calSession.error.clear();
+    }
+    InvalidateRect(g_calPreviewControl, nullptr, FALSE);
+}
+
 void SaveWindow(HWND window, const std::wstring& path, const CLSID& png) {
     RECT outer{}, visible{};
     GetWindowRect(window, &outer);
@@ -137,7 +165,9 @@ void Capture(HWND window, const std::shared_ptr<PreviewFrame>& frame,
     Pump(400);
     ShowFrame(frame);
     RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-    Pump(300);
+    Pump(400);
+    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    Pump(400);
     SaveWindow(window, path, png);
 }
 
@@ -148,6 +178,7 @@ void ShowDemoSystemStatus(std::optional<double> bytesPerSecond) {
     g_diskStatus.freeBytes = 412 * kGigabyte;
     g_diskStatus.totalBytes = 931 * kGigabyte;
     g_diskStatus.level = DiskSpaceLevel::Ok;
+    g_diskStatus.recordingBytes = bytesPerSecond ? std::optional<ULONGLONG>(2 * kGigabyte) : std::nullopt;
     g_diskStatus.bytesPerSecond = bytesPerSecond;
 }
 
@@ -196,6 +227,53 @@ void Run(const std::wstring& outputDirectory) {
 
     SetPage(Page::Settings);
     Capture(window, frame, output(L"settings.png"), png);
+
+    // Calibrate: connected to the grabber, black and white points picked on the dark and bright areas.
+    g_connectAttempted = true;
+    g_grabberConnected = true;
+    ShowGrabberSettings({-13, 109});
+    SetPage(Page::Calibrate);
+    // The sample picture replaces any live video that a real source on this network might send.
+    StopCalibrationReceiver();
+    const auto gray = MakeGrayFrame(*frame);
+    ShowCalibrationFrame(gray);
+    if (const auto points = grabber::FindAutoPoints(*gray)) {
+        g_blackPoint = POINT{points->first.x, points->first.y};
+        g_whitePoint = POINT{points->second.x, points->second.y};
+        g_manualReady = true;
+    }
+    g_selectedPixel = POINT{640, 360};
+    UpdateCalibrationControls();
+    const auto captureCalibration = [&](const wchar_t* name) {
+        ShowFrame(frame);
+        ShowCalibrationFrame(gray);
+        Pump(400);
+        ShowFrame(frame);
+        ShowCalibrationFrame(gray);
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        Pump(400);
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        Pump(400);
+        SaveWindow(window, output(name), png);
+    };
+    SetStatus(L"Connected. Settings read from grabber.");
+    captureCalibration(L"calibrate.png");
+
+    // The same page while a calibration runs: amber badge and overlay, controls locked except Cancel.
+    g_calibrating = true;
+    g_pickMode = PickMode::None;
+    g_manualReady = false;
+    g_deviceBusy = true;
+    g_deviceLocks = true;
+    ShowGrabberSettings({-27, 131});
+    UpdateCalibrationControls();
+    SetStatus(L"Calibrating, round 2: white point...");
+    captureCalibration(L"calibrating.png");
+    g_calibrating = false;
+    g_deviceBusy = false;
+    g_deviceLocks = false;
+    ShowGrabberSettings({-13, 109});
+    UpdateCalibrationControls();
 
     // Two masks over the clock and the QR-like pattern, and a third one being drawn.
     SetPage(Page::Settings);

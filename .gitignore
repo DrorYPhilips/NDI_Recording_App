@@ -7,3 +7,4 @@ build/*
 build/Release/*
 !build/Release/NDI-Recorder/
 build/Release/NDI-Recorder/settings.ini
+build/Release/NDI-Recorder/*.mp4

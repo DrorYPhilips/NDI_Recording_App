@@ -1,7 +1,7 @@
 # NDI-Recorder
 
-A small Windows desktop application that records NDI sources to H.264 or
-H.265/HEVC MP4, or uncompressed or Lagarith-compressed AVI files.
+A small Windows desktop application that records NDI sources to H.264
+MP4, or uncompressed or Lagarith-compressed AVI files.
 
 ## Requirements
 
@@ -49,27 +49,51 @@ folder next to the exe. Keep the `user-guide` folder with the application when y
 another PC.
 
 The main window uses a dark theme with a Windows dark title bar. An icon rail on
-the left switches between two pages:
+the left switches between three pages:
 
 - **Record**: the live preview, a large recording timer, the round record
-  button and a summary of the settings.
-- **Settings**: the NDI device IP and groups, the source list and status,
-  the output file, a preview for drawing privacy masks, the format, bitrate,
+  button, a summary of the settings and the **Recording folder** button, which
+  opens the save folder in Windows Explorer.
+- **Calibrate**: the live gray video of the selected source with a histogram,
+  and brightness and contrast control of a Magewell frame grabber (see below),
+  with the grabber login (User and Password) and **NDI web setting**.
+- **Settings**: the NDI settings (NDI device IP and groups), the source list
+  and status, a preview for drawing
+  privacy masks, the output file, the format, bitrate,
   Record FPS and color options, the Lagarith codec settings and
-  **Default settings**.
+  **Default settings**. Only AVI (compressed Lagarith) and 15 FPS are listed at
+  first; **Other formats** and **Other FPS** show the remaining choices and
+  report that they are unsupported for mode detection.
 
 The line under the header and its badge show the state: green READY, amber NO
-SOURCE, red RECORDING and cyan DRAWING MASK. The status line and a meter bar for
+SOURCE, red RECORDING, amber SAVING VIDEO... (after Stop, until the file is
+complete; the record button is amber and disabled meanwhile) and cyan DRAWING
+MASK. The status line and a meter bar for
 CPU, memory, disk, GPU and free space are shown on every page. On the Record
 page, drag the splitter between the preview and the side panel to resize
 the preview; double-click it to hide or show the panel. The preview keeps up to
-1280x720 pixels, so it stays sharp when enlarged. The Settings page is locked
-while recording.
+1280x720 pixels, so it stays sharp when enlarged. The Settings and Calibrate
+pages are locked while recording.
+
+**Calibrate** is the calibration feature of Video Configuration Lite
+(`D:\Projects\NDI_VIdeoCalibration`) built into the recorder. It receives the
+selected source as UYVY (a second NDI receiver that runs only while the page is
+open), shows the luma (Y) as gray video and logs in to the grabber through its
+HTTP/MD5 protocol (`src\grabber.h`, WinHTTP; the user (default `Admin`) and
+password come from the **NDI device** card on the Calibrate page, the grabber address
+is the NDI device IP, and the password is not saved). Brightness
+(-100 to 100) and contrast (50 to 200) are changed live or with **Apply to
+grabber**. **Pick black point** and **Pick white point** mark pixels;
+**Manual calibration** then searches brightness until the black point reads 0
+and contrast until the white point reads 255 (up to 5 rounds, cancellable), and
+**Auto calibration** selects the points from the darkest and brightest flat
+areas first. Pixel values get the grabber's +1 display correction for 129-254.
+It changes grabber settings, was not validated on every grabber and is not
+validated for clinical use; use it only on an isolated trusted network.
 
 Choose a discovered NDI source, output path, and format, then click the
-record button. Click it again to finalize the file. MP4 uses
-Windows Media Foundation encoders; HEVC requires a compatible installed
-encoder. AVI supports uncompressed video or the separately installed 64-bit
+record button. Click it again to finalize the file. MP4 uses the
+Windows Media Foundation H.264 encoder. AVI supports uncompressed video or the separately installed 64-bit
 Lagarith VFW codec.
 
 To install Lagarith 1.3.27, run `lagarith\LagarithSetup_1327.exe`. Or, for a
@@ -89,11 +113,15 @@ to every program that uses Lagarith. All defaults are defined by the
 `src\main.cpp`. The save folder and file name are not changed. The button is on
 the Settings page and asks for confirmation, listing the values it will apply.
 
-If the output file already exists, choose **Overwrite existing file**,
-**Use numbered filename** (for example, `video_1.mp4`, skipping names already in
-use), **Choose another filename...**, or **Cancel**. Cancel is the default.
-Choosing another existing filename shows the same options again. The final
-filename is shown in **Save to** before recording starts.
+If the generated recording filename already exists, the app automatically adds
+`_1`, `_2` and so on before the extension, using the first available name. Existing
+files are not overwritten. The chosen filename is shown in **Save to**.
+
+**AVI recordings have no size limit.** The recorder writes AVI files in the
+OpenDML ("AVI 2.0") format itself, so one recording stays in one file however
+long it runs (the Windows AVI writer would have corrupted a file past 4 GB).
+Old players that read only the classic index see the first gigabyte; VirtualDub,
+ffmpeg and most current tools read the whole file.
 
 **Color** selects **Source color** or **Monochrome 8-bit (green
 channel)** (default). Monochrome uses each pixel's green value as its gray level and
@@ -134,7 +162,7 @@ configuration. RTSP cameras are not currently supported.
 
 ### NDI device settings
 
-**Device web page** on the Settings page opens the web settings page of the
+**NDI web setting** (NDI device card on the Calibrate page) opens the web settings page of the
 selected NDI device (`http://<source IP>/`) in the default browser. If no NDI
 source is selected yet, it opens the page for the applied **NDI device IP**
 instead. The device's own login, if any, applies.
@@ -148,6 +176,8 @@ device IP from an earlier version's `%APPDATA%\NDI-Recorder\settings.ini` is use
 The preview shows the selected source before and during recording. It displays
 "Waiting for video" when no recent frames are received. The recording timer
 starts when the first frame is written and remains visible after stopping.
+The Record page also shows the current recording file size, refreshed approximately
+every 1.5 seconds; it can lag behind buffered writes and shows N/A when unavailable.
 The Source card on the Settings page shows the source resolution, frame rate and numeric IP when
 available. The meter bar at the bottom of every page shows system-wide CPU,
 memory, disk activity and the busiest GPU engine. Disk activity can exceed 100%
@@ -201,7 +231,12 @@ There is **no disk-backed spool yet**. If the memory queue fills, recording
 stops and reports that at least one frame was lost, after attempting to save
 the frames already queued. Insufficient memory, an encoder failure or a disk
 write failure can also interrupt recording and prevent queued frames from
-being saved. NDI receiver-reported video drops stop recording and are reported.
+being saved. Video frames that the NDI receiver reports as dropped do not stop
+recording: they are counted (the **Dropped frames** row on the Record page and
+the status line), and when the recording ends the total is shown and a report
+with the video's name and a `.txt` extension (for example `video.txt`) is saved
+beside the video. No report is written when no frames were dropped. The video
+has gaps where frames were lost.
 The application cannot reliably detect all losses inside the source device
 or the network. A 60 fps source requires a capture path,
 encoder, disk and system capable of sustaining its data rate; no finite

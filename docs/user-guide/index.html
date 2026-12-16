@@ -50,6 +50,7 @@
     <li><a href="#record">Recording a video</a></li>
     <li><a href="#existing">When the file already exists</a></li>
     <li><a href="#ndisettings">NDI device settings</a></li>
+    <li><a href="#calibrate">Calibrating the grabber video</a></li>
     <li><a href="#status">Status and disk space</a></li>
     <li><a href="#build">Build number</a></li>
     <li><a href="#troubleshooting">Troubleshooting</a></li>
@@ -66,9 +67,9 @@
   </figure>
   <table>
     <tr><th>Part</th><th>Purpose</th></tr>
-    <tr><td>Icon rail</td><td><span class="ui">Record</span> and <span class="ui">Settings</span> pages. <span class="ui">Help</span> opens this guide; you can also press <kbd>F1</kbd>.</td></tr>
+    <tr><td>Icon rail</td><td><span class="ui">Record</span>, <span class="ui">Calibrate</span> and <span class="ui">Settings</span> pages. <span class="ui">Help</span> opens this guide; you can also press <kbd>F1</kbd>.</td></tr>
     <tr><td>Header</td><td>The selected source and its IP address, the date and time, and the recording time while recording.</td></tr>
-    <tr><td>State line and badge</td><td>The line under the header and its badge show the state: green <b>READY</b>, amber <b>NO SOURCE</b>, red <b>RECORDING</b>, and cyan <b>DRAWING MASK</b>.</td></tr>
+    <tr><td>State line and badge</td><td>The line under the header and its badge show the state: green <b>READY</b>, amber <b>NO SOURCE</b>, red <b>RECORDING</b>, and cyan <b>DRAWING MASK</b>. On the Calibrate page the badge also shows <b>NOT CONNECTED</b> (grabber) and <b>CALIBRATING</b>.</td></tr>
     <tr><td>Splitter</td><td>On the Record page, drag the thin bar between the preview and the side panel to make the preview bigger or smaller. Double-click it to hide the side panel and show the preview at full width; double-click again to bring the panel back.</td></tr>
     <tr><td>Status line</td><td>The line marked <b>i</b> shows what the app is doing: connecting, recording, saved, or an error message.</td></tr>
     <tr><td>Meter bar</td><td>CPU, memory, disk and GPU load and the free space on the recording drive (see <a href="#status">Status and disk space</a>).</td></tr>
@@ -91,10 +92,10 @@
 
 <section id="settings">
   <h2>3. Recording settings</h2>
-  <p>Click <span class="ui">Settings</span> in the icon rail. <span class="ui">Save to</span> is on the left; <span class="ui">Format</span>, <span class="ui">Record FPS</span> and <span class="ui">Color</span> are in the panel under the preview. The selected option in each group is highlighted.</p>
+  <p>Click <span class="ui">Settings</span> in the icon rail. <span class="ui">Save to</span> is on the left; <span class="ui">Grabber login</span> (used only by the Calibrate page), <span class="ui">Format</span>, <span class="ui">Record FPS</span> and <span class="ui">Color</span> are in the panels under the preview. The selected option in each group is highlighted.</p>
   <figure>
-    <img src="images/settings.png" alt="Settings page: NDI device, source, Save to, preview, format, Record FPS and color">
-    <figcaption>Figure 2 – The Settings page with the default settings: AVI (compressed Lagarith), 15 FPS, monochrome.</figcaption>
+    <img src="images/settings.png" alt="Settings page: NDI device, source, Save to, preview, grabber login, format, Record FPS and color">
+    <figcaption>Figure 2 – The Settings page with the default settings: AVI (compressed Lagarith), 15 FPS, monochrome. Device login is on the Calibrate page (see <a href="#calibrate">Calibrating the grabber video</a>).</figcaption>
   </figure>
 
   <h3>Save to</h3>
@@ -105,12 +106,11 @@
     <tr><th>Format</th><th>When to use it</th></tr>
     <tr><td>AVI (compressed Lagarith)</td><td>Lossless compression (exact pixels, smaller than uncompressed). Requires the Lagarith codec to be installed. This is the default.</td></tr>
     <tr><td>AVI (uncompressed)</td><td>Exact pixels, no compression. Very large files – needs a fast disk.</td></tr>
-    <tr><td>MP4 H.264</td><td>Small files that play everywhere.</td></tr>
-    <tr><td>MP4 HEVC</td><td>H.265: about half the size of H.264 at the same quality. Requires an HEVC-capable player.</td></tr>
+    <tr><td>MP4</td><td>H.264 video. Small files that play everywhere.</td></tr>
   </table>
 
   <h3>Bitrate</h3>
-  <p>For MP4 formats only; the Bitrate row appears when you choose H.264 or HEVC. Choose <b>Auto</b>, <b>4</b>, <b>8</b>, <b>16</b> or <b>40</b> Mbps, or <b>Custom</b> and type your own value from <b>1 to 1000</b> Mbps in the box next to it. A higher bitrate gives better quality and larger files. <b>Auto</b> lets the encoder choose the bitrate.</p>
+  <p>For MP4 only; the Bitrate row appears when you choose MP4. Choose <b>Auto</b>, <b>4</b>, <b>8</b>, <b>16</b> or <b>40</b> Mbps, or <b>Custom</b> and type your own value from <b>1 to 1000</b> Mbps in the box next to it. A higher bitrate gives better quality and larger files. <b>Auto</b> lets the encoder choose the bitrate.</p>
   <p><b>Variable bitrate</b> (VBR): when ticked, the bitrate is a target that changes with the picture content, with the chosen value as the average. When unticked, the bitrate is constant (CBR). This option has no effect when <b>Auto</b> is selected.</p>
 
   <h3>Lagarith codec</h3>
@@ -157,8 +157,9 @@
   <h2>5. Recording a video</h2>
   <ol>
     <li>Choose the source and settings as described above. If needed, add privacy masks before recording and check that they fully cover the private information in the preview.</li>
-    <li>On the <span class="ui">Record</span> page, click the round red button (<span class="ui">Start recording</span>). The state line, badge and preview border turn red, the timer starts, and the Settings page is locked.</li>
-    <li>Click the button again (<span class="ui">Stop recording</span>) to finish. The status line shows <i>Recording saved.</i></li>
+    <li>On the <span class="ui">Record</span> page, click the round red button (<span class="ui">Start recording</span>). The state line, badge and preview border turn red, the timer starts, and the Settings and Calibrate pages are locked.</li>
+    <li>Click the button again (<span class="ui">Stop recording</span>) to finish. While the video file is being saved, the badge shows an amber <b>SAVING VIDEO...</b> and the round button turns amber and reads <i>Saving video...</i>; wait until it is done. When the status line shows <i>Recording saved.</i>, the badge is green <b>READY</b> and the button is red again, so you can start a new recording.</li>
+    <li>Click <span class="ui">Recording folder</span> on the Record page to open the folder with your recordings in Windows Explorer.</li>
   </ol>
   <figure>
     <img src="images/recording.png" alt="Recording in progress with the recording timer running">
@@ -169,52 +170,73 @@
 
 <section id="existing">
   <h2>6. When the file already exists</h2>
-  <p>If a file with the same name already exists when you start recording, NDI-Recorder asks what to do:</p>
-  <figure>
-    <img src="images/file-exists.png" alt="Dialog: Output file already exists">
-    <figcaption>Figure 5 – Output file already exists.</figcaption>
-  </figure>
-  <table>
-    <tr><th>Button</th><th>Result</th></tr>
-    <tr><td>Overwrite existing file</td><td>Replaces the old recording. <b>The old file is lost.</b></td></tr>
-    <tr><td>Use numbered filename</td><td>Keeps the old file and records to the next free name, for example <code>ndi-recording_1.mp4</code>.</td></tr>
-    <tr><td>Choose another filename...</td><td>Opens a Save dialog so you can choose a new name or folder.</td></tr>
-    <tr><td>Cancel</td><td>Does not start recording.</td></tr>
-  </table>
+  <p>If the generated filename already exists, NDI-Recorder automatically adds <code>_1</code>, <code>_2</code> and so on before the extension, choosing the first available name. Existing files are not overwritten. The chosen filename appears in <span class="ui">Save to</span>.</p>
 </section>
 
 <section id="ndisettings">
   <h2>7. NDI device settings</h2>
   <p>Many NDI devices (for example converters and cameras) have their own settings web page. To open it:</p>
   <ol>
-    <li>Click <span class="ui">Settings</span> in the icon rail and wait for the preview, so the <span class="ui">Source</span> card shows the source IP.</li>
-    <li>Click <span class="ui">Device web page</span>. The device's web page (for example <code>http://172.22.2.2/</code>) opens in your default web browser.</li>
+    <li>Click <span class="ui">Calibrate</span> in the icon rail. The <span class="ui">NDI device</span> card has the <span class="ui">NDI web setting</span> button.</li>
+    <li>Click <span class="ui">NDI web setting</span>. The device's web page (for example <code>http://172.22.2.2/</code>) opens in your default web browser.</li>
     <li>Log in with the device's own username and password if it asks for them, and change the settings there.</li>
   </ol>
   <p>If no NDI source is selected yet, the button opens the page for the applied <span class="ui">NDI device IP</span>. If neither is available, the app shows a message instead.</p>
 </section>
 
+<section id="calibrate">
+  <h2>8. Calibrating the grabber video</h2>
+  <p>The <span class="ui">Calibrate</span> page, between <span class="ui">Record</span> and <span class="ui">Settings</span>, adjusts the brightness and contrast of a Magewell frame grabber (for example the PRO CONVERT) so that black reads 0 and white reads 255. It shows the live video of the selected source in gray levels, with a histogram of the pixel values.</p>
+  <figure>
+    <img src="images/calibrate.png" alt="Calibrate page: live gray video with black and white points, histogram, brightness and contrast">
+    <figcaption>Figure 6 – The Calibrate page with a black point (B) and a white point (W) picked on the video.</figcaption>
+  </figure>
+  <h3>Connect to the grabber</h3>
+  <ol>
+    <li>Click <span class="ui">Calibrate</span>. In the <span class="ui">NDI device</span> card enter the grabber <b>User</b> (default <b>Admin</b>) and its password, then click <span class="ui">Connect</span>. The grabber address is the <span class="ui">NDI device IP</span> on the Settings page. The app also connects when you open the Calibrate page for the first time.</li>
+    <li>The badge shows <b>READY</b> when the grabber is connected and <b>NOT CONNECTED</b> when it is not. Use only an isolated, trusted network: the grabber's protocol is not encrypted. The password is not saved.</li>
+  </ol>
+  <h3>Adjust brightness and contrast</h3>
+  <p>Type a value, drag a slider, or click <span class="ui">-</span> and <span class="ui">+</span>. Brightness ranges from -100 to 100 and contrast from 50 to 200. With <span class="ui">Apply changes live</span> ticked, the grabber follows a moment after each change; <span class="ui">Revert</span> restores the value read from the grabber. Untick it to change values first and send them with <span class="ui">Apply to grabber</span> after confirming. <span class="ui">Reset to defaults</span> sets brightness 0 and contrast 100. Select <span class="ui">Connect</span> to read the current settings again.</p>
+  <h3>Calibrate</h3>
+  <ol>
+    <li>Click <span class="ui">Pick black point</span>, then click a black pixel in the video. Click <span class="ui">Pick white point</span>, then click a white pixel. Press <kbd>Esc</kbd> to cancel picking.</li>
+    <li>Click <span class="ui">Manual calibration</span> and confirm. The app raises brightness until the black point reads 0, then contrast until the white point reads 255, and repeats up to 5 rounds. The badge turns amber <b>CALIBRATING</b>, the status line shows the round, and the controls are locked (Figure 7). Click <span class="ui">Cancel calibration</span> to stop; the grabber keeps the last values.</li>
+    <li><span class="ui">Auto calibration</span> picks the darkest and brightest flat areas for you and then runs the same adjustment.</li>
+    <li>When it ends, the badge and a message over the video show <b>CALIBRATION FINISHED</b> (green), <b>CALIBRATION INCOMPLETE</b>, <b>CALIBRATION CANCELLED</b> or <b>CALIBRATION FAILED</b> (amber); the status line gives the final brightness and contrast and the black and white readings. If the black point cannot reach 0 or the white point cannot reach 255, pick a darker or brighter pixel.</li>
+  </ol>
+  <figure>
+    <img src="images/calibrating.png" alt="Calibrate page while a calibration is running: CALIBRATING badge and Cancel calibration button">
+    <figcaption>Figure 7 – A calibration in progress. Only <span class="ui">Cancel calibration</span> and <span class="ui">Save frame (BMP)</span> are available.</figcaption>
+  </figure>
+  <p>The wheel zooms the video, dragging pans it and a double-click resets the view. Clicking without picking measures a pixel; the readout shows the value the grabber displays and the raw Y value. <span class="ui">Save frame (BMP)</span> saves the current frame as an 8-bit monochrome BMP.</p>
+  <div class="note">The Calibrate page needs a source that sends UYVY video, and it is locked while recording. Calibration changes the grabber's settings and is not validated for clinical use.</div>
+</section>
+
 <section id="status">
-  <h2>8. Status and disk space</h2>
+  <h2>9. Status and disk space</h2>
   <p>The meter bar at the bottom of every page shows CPU, memory, disk activity, the busiest GPU engine, and the free space on the recording drive. The free space turns yellow with <b>LOW</b> below 20 GB and red with <b>STOP</b> below 15 GB. If the disk or CPU stays near 100%, use a compressed format or a lower frame rate.</p>
-  <p>The summary on the <span class="ui">Record</span> page shows the format, Record FPS, color, number of privacy masks, the folder and the free space. While recording, the free space is followed by the estimated time left before recording stops.</p>
-  <p>Recording cannot start when the recording drive has less than 15 GB free, and it stops automatically when free space falls below 15 GB. If the folder is on the Windows system drive, the app asks for confirmation before starting.</p>
+  <p>The summary on the <span class="ui">Record</span> page shows the format, Record FPS, color, number of privacy masks, the folder, the free space, the recording file size and the number of dropped frames. During recording, the file size refreshes approximately every 1.5 seconds and may lag behind buffered writes; <b>N/A</b> means it is unavailable. The free space is followed by the estimated time left before recording stops.</p>
+  <p>If the NDI receiver reports dropped video frames (for example on a busy network), recording <b>continues</b>. The <span class="ui">Dropped frames</span> value turns amber and the status line shows <i>Recording video... N frame(s) dropped by NDI.</i> When the recording ends, the status line shows the total, and a text report with the same name as the video (for example <code>video.txt</code> beside <code>video.mp4</code>) is saved in the same folder. The video has gaps where the frames were lost; with a fixed Record FPS the previous frame is repeated to keep the real-time duration. No report is saved when no frames were dropped.</p>
+  <p>Recording cannot start when the recording drive has less than 15 GB free, and it stops automatically when free space falls below 15 GB. If the folder is on the Windows system drive, the app asks for confirmation before starting. Recording also stops, with a message in the status line, if the recording buffer is full, the NDI connection is lost, or the encoder or disk fails.</p>
 </section>
 
 <section id="build">
-  <h2>9. Build number</h2>
+  <h2>10. Build number</h2>
   <p>The window title shows the version and build number, for example <b>NDI-Recorder v1.0 (Build 4)</b>. Please include the build number when you report a problem.</p>
 </section>
 
 <section id="troubleshooting">
-  <h2>10. Troubleshooting</h2>
+  <h2>11. Troubleshooting</h2>
   <table>
     <tr><th>Problem</th><th>What to try</th></tr>
+    <tr><td>Calibrate shows NOT CONNECTED, or "Authentication failed"</td><td>On the <span class="ui">Calibrate</span> page check the grabber user and password, and on the <span class="ui">Settings</span> page the NDI device IP, then click <span class="ui">Connect</span>. The PC must reach the grabber's web interface on the network.</td></tr>
+    <tr><td>Calibrate shows "Unsupported NDI frame format" or no video</td><td>The calibration needs UYVY video from the selected source. Choose the source of the grabber on the <span class="ui">Settings</span> page.</td></tr>
     <tr><td>Badge shows NO SOURCE, or the source is not in the list</td><td>Open the <span class="ui">Settings</span> page and click <span class="ui">Refresh</span>. For NDI on another subnet, enter its IP and click <span class="ui">Apply IP</span>. Check the NDI groups, that the device is sending NDI, and that the PC and the device are on a reachable network.</td></tr>
     <tr><td>"Enter a numeric IPv4 or IPv6 address"</td><td>Use a numeric address such as <code>192.168.1.20</code>, not a host name.</td></tr>
     <tr><td>Bitrate or Custom FPS error</td><td>A custom bitrate must be 1–1000 Mbps; Custom FPS must be 1–85.</td></tr>
     <tr><td>"Lagarith unavailable"</td><td>Install the Lagarith codec from the <code>lagarith</code> folder, or choose another format.</td></tr>
-    <tr><td>Recording drops frames or stutters</td><td>Check the meter bar for CPU, disk and GPU load. Use MP4, a lower Record FPS, or save to a faster local disk.</td></tr>
+    <tr><td>Recording drops frames or stutters</td><td>Check the <span class="ui">Dropped frames</span> value and the meter bar for CPU, disk and GPU load. Use MP4, a lower Record FPS, or save to a faster local disk. Check the network between the NDI device and the PC. See the <code>.txt</code> report saved beside the video.</td></tr>
   </table>
 </section>
 

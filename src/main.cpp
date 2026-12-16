@@ -21,6 +21,7 @@
 #include <wrl/client.h>
 #include <wrl/implements.h>
 
+#include "grabber.h"
 #include "app_version.h"
 
 #define APP_NAME_A "NDI-Recorder"
@@ -40,6 +41,9 @@
 #include <cwchar>
 #include <deque>
 #include <exception>
+#include <fstream>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -111,20 +115,49 @@ constexpr int kSourceListControl = 1030;
 constexpr int kCustomFrameRateControl = 1031;
 constexpr int kCustomBitrateControl = 1032;
 constexpr int kOpenFolderControl = 1033;
-// Icon rail buttons: Record and Settings (one per page).
+// Grabber login (User, Password, Connect) and the other Calibrate page controls.
+constexpr int kGrabberUserControl = 1301;
+constexpr int kGrabberPasswordControl = 1302;
+constexpr int kGrabberConnectControl = 1303;
+constexpr int kCalBrightnessEdit = 1310;
+constexpr int kCalContrastEdit = 1311;
+constexpr int kCalBrightnessSlider = 1312;
+constexpr int kCalContrastSlider = 1313;
+constexpr int kCalBrightnessMinus = 1314;
+constexpr int kCalBrightnessPlus = 1315;
+constexpr int kCalContrastMinus = 1316;
+constexpr int kCalContrastPlus = 1317;
+constexpr int kCalBrightnessRevert = 1318;
+constexpr int kCalContrastRevert = 1319;
+constexpr int kCalLiveControl = 1320;
+constexpr int kCalResetControl = 1321;
+constexpr int kCalPickBlackControl = 1322;
+constexpr int kCalPickWhiteControl = 1323;
+constexpr int kCalManualControl = 1324;
+constexpr int kCalAutoControl = 1325;
+constexpr int kCalApplyControl = 1327;
+constexpr int kCalSaveControl = 1328;
+constexpr UINT kDeviceMessage = WM_APP + 2;
+constexpr UINT kCalibrationValuesMessage = WM_APP + 3;
+constexpr UINT_PTR kLiveApplyTimer = 3;
+constexpr UINT kSliderChanged = 1;
+constexpr wchar_t kCalibratePreviewClass[] = L"NdiRecorderCalibratePreview";
+constexpr wchar_t kSliderClass[] = L"NdiRecorderSlider";
+// Icon rail buttons: Record, Calibrate and Settings (one per page).
 constexpr int kRailControl = 1100;
-constexpr int kRailPages = 2;
+constexpr int kRailPages = 3;
 // Option buttons: group * 10 + index (see SegmentGroup).
 constexpr int kSegmentControl = 1200;
+// Index of the "Other formats" / "Other FPS" button in its group; it reveals the extra choices.
+constexpr int kOtherSegment = 9;
 // Used when no groups are saved, so devices in these groups are found on first start.
 constexpr wchar_t kDefaultNdiGroups[] = L"Public,Intrasight_Plus,IntraSight";
 constexpr int kFormatAvi = 1;
-constexpr int kFormatHevc = 2;
-constexpr int kFormatLagarith = 3;
+constexpr int kFormatLagarith = 2;
 
 // Default settings, used at startup and by the "Default settings" button.
 // Combo box values are list positions:
-//   format:     0 = MP4 (H.264), 1 = AVI (uncompressed), 2 = MP4 (HEVC), 3 = AVI (compressed Lagarith)
+//   format:     0 = MP4 (H.264), 1 = AVI (uncompressed), 2 = AVI (compressed Lagarith)
 //   bitrate:    0 = Auto, 1 = 4 Mbps, 2 = 8 Mbps, 3 = 16 Mbps, 4 = 40 Mbps
 //   frame rate: 0 = Same as source, 1 = 30 FPS, 2 = 15 FPS, 3 = 7.5 FPS, 4 = Custom
 //   color:      0 = Source color, 1 = Monochrome
@@ -144,11 +177,12 @@ constexpr bool kDefaultLagarithMultithread = true;
 constexpr bool kDefaultLagarithNoUpsample = false;
 constexpr wchar_t kDefaultLagarithMode[] = L"RGB";  // RGBA, RGB, YUY2 or YV12
 constexpr DWORD kLagarithFourCC = mmioFOURCC('L', 'A', 'G', 'S');
+// Fills the preview area around the video, so its edges stay visible when the video itself is black.
+constexpr COLORREF kVideoBackdropColor = RGB(44, 58, 78);
 
 enum class RecordingFormat {
     H264Mp4,
     UncompressedAvi,
-    HevcMp4,
     LagarithAvi
 };
 
@@ -232,6 +266,13 @@ HWND g_customFrameRateControl = nullptr;
 HWND g_colorControl = nullptr;
 HWND g_privacyMaskControl = nullptr;
 HWND g_clearPrivacyMasksControl = nullptr;
+HWND g_grabberUserControl = nullptr;
+HWND g_grabberPasswordControl = nullptr;
+HWND g_calPreviewControl = nullptr;
+HWND g_calBrightnessEdit = nullptr;
+HWND g_calContrastEdit = nullptr;
+HWND g_calBrightnessSlider = nullptr;
+HWND g_calContrastSlider = nullptr;
 // The MP4 bitrate is a custom value typed by the user rather than a preset.
 bool g_customBitrate = false;
 bool g_monochromePreview = kDefaultColor == kColorMonochrome;
@@ -260,7 +301,11 @@ void SyncSourceList();
 void InvalidateZoomLabel();
 void InvalidateChrome();
 void InvalidateSegments();
+// The extra format and frame-rate choices are hidden until "Other formats" / "Other FPS" is selected.
+bool g_otherFormatsOpen = false;
+bool g_otherFpsOpen = false;
 void RefreshLagarithOptions();
+void SyncCalibrationSource();
 void LayoutControls(HWND window);
 std::vector<NdiSource> g_sources;
 bool SamePrivacyMaskSource(const NdiSource& left, const NdiSource& right) {
@@ -285,6 +330,8 @@ std::atomic<int64_t> g_requestedStopTime{0};
 std::atomic<bool> g_closing{false};
 std::atomic<ULONGLONG> g_recordStart{0};
 std::atomic<ULONGLONG> g_recordEnd{0};
+// Video frames the NDI receiver reported as dropped during the current recording.
+std::atomic<uint64_t> g_droppedFrames{0};
 bool g_recording = false;
 
 struct PreviewFrame {
@@ -563,6 +610,343 @@ public:
     virtual void Finish() = 0;
 };
 
+std::optional<ULONGLONG> FileSizeOf(const std::wstring& path) {
+    const HANDLE file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return std::nullopt;
+    LARGE_INTEGER size{};
+    const BOOL success = GetFileSizeEx(file, &size);
+    CloseHandle(file);
+    if (!success || size.QuadPart < 0) return std::nullopt;
+    return static_cast<ULONGLONG>(size.QuadPart);
+}
+
+// Writes OpenDML ("AVI 2.0") files, which have no size limit. The Windows AVIFile API cannot: its
+// 32-bit offsets overflow at 4 GB and the file is lost. Frames go into RIFF segments of up to 1 GB.
+// The first segment ('AVI ') also gets a classic idx1 index for older players; the others are
+// 'AVIX' segments. Every segment ends with a standard index ('ix00') and the super index ('indx')
+// in the header lists them. The header is updated whenever a segment closes, so a crash costs at
+// most the last segment.
+constexpr ULONGLONG kAviSegmentBytes = 1ULL << 30;
+
+class AviContainer {
+public:
+    struct Stream {
+        int width = 0;
+        int height = 0;
+        DWORD scale = 1;
+        DWORD rate = 1;
+        DWORD handler = 0;
+        DWORD chunkId = 0;
+        DWORD suggestedBuffer = 0;
+        std::vector<uint8_t> format;
+    };
+
+    AviContainer(const std::wstring& path, const Stream& stream, ULONGLONG segmentBytes)
+        : segmentBytes_(segmentBytes), chunkId_(stream.chunkId) {
+        file_ = CreateFileW(path.c_str(), GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                            CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (file_ == INVALID_HANDLE_VALUE) {
+            file_ = nullptr;
+            throw std::runtime_error("Could not create the AVI file (error " +
+                                     std::to_string(GetLastError()) + ").");
+        }
+        try {
+            WriteHeader(stream);
+        } catch (...) {
+            CloseHandle(file_);
+            file_ = nullptr;
+            throw;
+        }
+    }
+
+    ~AviContainer() {
+        try { Close(); } catch (...) {}
+    }
+
+    AviContainer(const AviContainer&) = delete;
+    AviContainer& operator=(const AviContainer&) = delete;
+
+    void WriteFrame(const void* data, size_t size, bool keyframe) {
+        if (!file_) throw std::runtime_error("The AVI file is already closed.");
+        if (size > 0x7FFFFFFF) throw std::runtime_error("The AVI frame is too large.");
+        if (frames_ == std::numeric_limits<uint32_t>::max()) {
+            throw std::runtime_error("The AVI recording reached its frame limit.");
+        }
+        const uint64_t chunkBytes = 8 + size + (size & 1);
+        const uint64_t entries = entries_.size() + 1;
+        const uint64_t indexBytes = 8 + 24 + 8 * entries + (segment_ == 0 ? 8 + 16 * entries : 0);
+        if (!entries_.empty() && pos_ - segmentList_ + chunkBytes + indexBytes > segmentBytes_) {
+            CloseSegment();
+            BeginSegment();
+        }
+        Bytes header;
+        header.u32(chunkId_);
+        header.u32(static_cast<uint32_t>(size));
+        Write(header.data.data(), header.data.size());
+        Write(data, size);
+        if (size & 1) {
+            const uint8_t pad = 0;
+            Write(&pad, 1);
+        }
+        entries_.push_back({pos_, static_cast<uint32_t>(size), keyframe});
+        pos_ += chunkBytes;
+        ++frames_;
+    }
+
+    void Close() {
+        if (!file_) return;
+        try {
+            CloseSegment();
+        } catch (...) {
+            CloseHandle(file_);
+            file_ = nullptr;
+            throw;
+        }
+        const BOOL closed = CloseHandle(file_);
+        file_ = nullptr;
+        if (!closed) throw std::runtime_error("Could not close the AVI file.");
+    }
+
+private:
+    // The super index has room for this many segments (8 TB at 1 GB each).
+    static constexpr size_t kSuperIndexEntries = 8192;
+
+    struct Bytes {
+        std::vector<uint8_t> data;
+        size_t size() const { return data.size(); }
+        void u8(uint32_t value) { data.push_back(static_cast<uint8_t>(value)); }
+        void u16(uint32_t value) { u8(value); u8(value >> 8); }
+        void u32(uint32_t value) { u16(value); u16(value >> 16); }
+        void u64(uint64_t value) { u32(static_cast<uint32_t>(value)); u32(static_cast<uint32_t>(value >> 32)); }
+        void tag(const char (&text)[5]) { for (int i = 0; i < 4; ++i) u8(static_cast<unsigned char>(text[i])); }
+        void zeros(size_t count) { data.insert(data.end(), count, 0); }
+        void raw(const std::vector<uint8_t>& bytes) { data.insert(data.end(), bytes.begin(), bytes.end()); }
+        void set32(size_t offset, uint32_t value) {
+            for (int i = 0; i < 4; ++i) data[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+        }
+        size_t beginList(const char (&type)[5]) {
+            const size_t start = size();
+            tag("LIST");
+            u32(0);
+            tag(type);
+            return start;
+        }
+        void endList(size_t start) { set32(start + 4, static_cast<uint32_t>(size() - start - 8)); }
+    };
+
+    struct Entry {
+        uint64_t pos;
+        uint32_t size;
+        bool keyframe;
+    };
+
+    void Write(const void* data, size_t size) {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        while (size > 0) {
+            const DWORD count = static_cast<DWORD>(std::min<size_t>(size, 1u << 28));
+            DWORD written = 0;
+            if (!WriteFile(file_, bytes, count, &written, nullptr) || written == 0) {
+                throw std::runtime_error("Writing the AVI file failed (error " +
+                                         std::to_string(GetLastError()) + ").");
+            }
+            bytes += written;
+            size -= written;
+        }
+    }
+
+    void Seek(uint64_t position) {
+        LARGE_INTEGER target{};
+        target.QuadPart = static_cast<LONGLONG>(position);
+        if (!SetFilePointerEx(file_, target, nullptr, FILE_BEGIN)) {
+            throw std::runtime_error("Could not move within the AVI file.");
+        }
+    }
+
+    // Overwrites 32 bits inside the headers already written. The caller seeks back afterwards.
+    void Patch32(uint64_t position, uint32_t value) {
+        Bytes bytes;
+        bytes.u32(value);
+        Seek(position);
+        Write(bytes.data.data(), 4);
+    }
+
+    void WriteHeader(const Stream& s) {
+        Bytes h;
+        h.tag("RIFF");
+        h.u32(0);
+        h.tag("AVI ");
+        const size_t hdrl = h.beginList("hdrl");
+        h.tag("avih");
+        h.u32(56);
+        const double micros = 1e6 * s.scale / s.rate + 0.5;
+        h.u32(static_cast<uint32_t>(std::min(micros, 4294967295.0)));
+        h.u32(static_cast<uint32_t>(std::min(static_cast<double>(s.suggestedBuffer) * s.rate / s.scale,
+                                             4294967295.0)));
+        h.u32(0);
+        h.u32(0x10 | 0x800);  // AVIF_HASINDEX | AVIF_TRUSTCKTYPE
+        avihFrames_ = h.size();
+        h.u32(0);
+        h.u32(0);
+        h.u32(1);
+        h.u32(s.suggestedBuffer);
+        h.u32(static_cast<uint32_t>(s.width));
+        h.u32(static_cast<uint32_t>(s.height));
+        h.zeros(16);
+
+        const size_t strl = h.beginList("strl");
+        h.tag("strh");
+        h.u32(56);
+        h.tag("vids");
+        h.u32(s.handler);
+        h.u32(0);
+        h.u16(0);
+        h.u16(0);
+        h.u32(0);
+        h.u32(s.scale);
+        h.u32(s.rate);
+        h.u32(0);
+        strhLength_ = h.size();
+        h.u32(0);
+        h.u32(s.suggestedBuffer);
+        h.u32(0xFFFFFFFF);
+        h.u32(0);
+        h.u16(0);
+        h.u16(0);
+        h.u16(static_cast<uint32_t>(s.width));
+        h.u16(static_cast<uint32_t>(s.height));
+        h.tag("strf");
+        h.u32(static_cast<uint32_t>(s.format.size()));
+        h.raw(s.format);
+        if (s.format.size() & 1) h.u8(0);
+        h.tag("indx");
+        h.u32(static_cast<uint32_t>(24 + 16 * kSuperIndexEntries));
+        h.u16(4);
+        h.u8(0);
+        h.u8(0);
+        superCount_ = h.size();
+        h.u32(0);
+        h.u32(s.chunkId);
+        h.zeros(12);
+        superIndex_ = h.size();
+        h.zeros(16 * kSuperIndexEntries);
+        h.endList(strl);
+
+        const size_t odml = h.beginList("odml");
+        h.tag("dmlh");
+        h.u32(248);
+        dmlhFrames_ = h.size();
+        h.u32(0);
+        h.zeros(244);
+        h.endList(odml);
+        h.endList(hdrl);
+
+        // Pad so the first frame starts on a 4096-byte boundary.
+        const size_t content = h.size();
+        const size_t dataStart = (content + 8 + 12 + 4095) / 4096 * 4096;
+        h.tag("JUNK");
+        h.u32(static_cast<uint32_t>(dataStart - 12 - content - 8));
+        h.zeros(dataStart - 12 - content - 8);
+        segmentList_ = h.size();
+        h.tag("LIST");
+        h.u32(0);
+        h.tag("movi");
+
+        Write(h.data.data(), h.size());
+        pos_ = h.size();
+        segmentRiff_ = 0;
+    }
+
+    void BeginSegment() {
+        if (segment_ + 1 >= kSuperIndexEntries) {
+            throw std::runtime_error("The AVI recording reached its maximum size.");
+        }
+        ++segment_;
+        segmentRiff_ = pos_;
+        Bytes h;
+        h.tag("RIFF");
+        h.u32(0);
+        h.tag("AVIX");
+        h.tag("LIST");
+        h.u32(0);
+        h.tag("movi");
+        Write(h.data.data(), h.size());
+        segmentList_ = pos_ + 12;
+        pos_ += h.size();
+    }
+
+    void CloseSegment() {
+        Seek(pos_);
+        const uint64_t base = segmentList_ + 8;  // the 'movi' tag
+        const uint32_t count = static_cast<uint32_t>(entries_.size());
+
+        Bytes ix;
+        ix.tag("ix00");
+        ix.u32(24 + 8 * count);
+        ix.u16(2);
+        ix.u8(0);
+        ix.u8(1);
+        ix.u32(count);
+        ix.u32(chunkId_);
+        ix.u64(base);
+        ix.u32(0);
+        for (const Entry& entry : entries_) {
+            ix.u32(static_cast<uint32_t>(entry.pos + 8 - base));
+            ix.u32(entry.size | (entry.keyframe ? 0u : 0x80000000u));
+        }
+        const uint64_t indexPos = pos_;
+        Write(ix.data.data(), ix.size());
+        pos_ += ix.size();
+        Patch32(segmentList_ + 4, static_cast<uint32_t>(pos_ - segmentList_ - 8));
+        Seek(pos_);
+
+        if (segment_ == 0) {
+            Bytes idx;
+            idx.tag("idx1");
+            idx.u32(16 * count);
+            for (const Entry& entry : entries_) {
+                idx.u32(chunkId_);
+                idx.u32(entry.keyframe ? 0x10 : 0);
+                idx.u32(static_cast<uint32_t>(entry.pos - base));
+                idx.u32(entry.size);
+            }
+            Write(idx.data.data(), idx.size());
+            pos_ += idx.size();
+        }
+        Patch32(segmentRiff_ + 4, static_cast<uint32_t>(pos_ - segmentRiff_ - 8));
+
+        Bytes slot;
+        slot.u64(indexPos);
+        slot.u32(static_cast<uint32_t>(ix.size()));
+        slot.u32(count);
+        Seek(superIndex_ + 16 * segment_);
+        Write(slot.data.data(), slot.size());
+        Patch32(superCount_, static_cast<uint32_t>(segment_ + 1));
+        Patch32(avihFrames_, frames_);
+        Patch32(strhLength_, frames_);
+        Patch32(dmlhFrames_, frames_);
+        Seek(pos_);
+        entries_.clear();
+    }
+
+    HANDLE file_ = nullptr;
+    ULONGLONG segmentBytes_;
+    DWORD chunkId_;
+    uint64_t pos_ = 0;
+    uint64_t segmentRiff_ = 0;
+    uint64_t segmentList_ = 0;
+    size_t segment_ = 0;
+    uint32_t frames_ = 0;
+    uint64_t avihFrames_ = 0;
+    uint64_t strhLength_ = 0;
+    uint64_t dmlhFrames_ = 0;
+    uint64_t superCount_ = 0;
+    uint64_t superIndex_ = 0;
+    std::vector<Entry> entries_;
+};
+
 int VideoStride(const NDIlib_video_frame_v2_t& frame) {
     return frame.line_stride_in_bytes == 0 ? frame.xres * 4 : frame.line_stride_in_bytes;
 }
@@ -598,9 +982,9 @@ class AviWriter final : public VideoWriter {
 public:
     AviWriter(const std::wstring& path, const NDIlib_video_frame_v2_t& frame,
               bool lagarith = false, const std::vector<uint8_t>& codecState = {},
-              bool monochrome = false)
+              bool monochrome = false, ULONGLONG segmentBytes = kAviSegmentBytes)
         : width_(frame.xres), height_(frame.yres), rowBytes_(ValidateFrame(frame)),
-          codecState_(codecState), monochrome_(monochrome && !lagarith) {
+          monochrome_(monochrome && !lagarith) {
         if (width_ > LONG_MAX / 4 ||
             static_cast<size_t>(height_) > std::numeric_limits<size_t>::max() / rowBytes_) {
             throw std::runtime_error("The video frame is too large to write.");
@@ -614,52 +998,6 @@ public:
         }
         buffer_.resize(frameBytes);
 
-        if (lagarith) {
-            HIC codec = ICOpen(ICTYPE_VIDEO, kLagarithFourCC, ICMODE_COMPRESS);
-            if (!codec) {
-                throw std::runtime_error(
-                    "Lagarith encoder is unavailable. Install the 64-bit Lagarith VFW codec.");
-            }
-            ICClose(codec);
-        }
-        AVIFileInit();
-        initialized_ = true;
-
-        const HRESULT openResult = AVIFileOpen(&file_, path.c_str(),
-                                               OF_CREATE | OF_WRITE | OF_SHARE_DENY_NONE, nullptr);
-        if (openResult != AVIERR_OK) {
-            FinishResources();
-            CheckAviResult(openResult, L"Opening AVI file");
-        }
-
-        AVISTREAMINFO streamInfo{};
-        streamInfo.fccType = streamtypeVIDEO;
-        streamInfo.fccHandler = lagarith ? kLagarithFourCC : BI_RGB;
-        streamInfo.dwScale = static_cast<DWORD>(std::max(frame.frame_rate_D, 1));
-        streamInfo.dwRate = static_cast<DWORD>(std::max(frame.frame_rate_N, 1));
-        streamInfo.dwSuggestedBufferSize = static_cast<DWORD>(frameBytes);
-        SetRect(&streamInfo.rcFrame, 0, 0, width_, height_);
-
-        const HRESULT streamResult = AVIFileCreateStream(file_, &stream_, &streamInfo);
-        if (streamResult != AVIERR_OK) {
-            FinishResources();
-            CheckAviResult(streamResult, L"Creating AVI video stream");
-        }
-        if (lagarith) {
-            AVICOMPRESSOPTIONS compression{};
-            compression.fccType = streamtypeVIDEO;
-            compression.fccHandler = kLagarithFourCC;
-            compression.dwQuality = static_cast<DWORD>(ICQUALITY_DEFAULT);
-            compression.lpParms = codecState_.empty() ? nullptr : codecState_.data();
-            compression.cbParms = static_cast<DWORD>(codecState_.size());
-            const HRESULT result = AVIMakeCompressedStream(&compressedStream_, stream_, &compression, nullptr);
-            if (result != AVIERR_OK) {
-                FinishResources();
-                CheckAviResult(result, L"Creating Lagarith AVI stream");
-            }
-        }
-
-        bitmap_ = {};
         bitmap_.biSize = sizeof(bitmap_);
         bitmap_.biWidth = width_;
         bitmap_.biHeight = height_;
@@ -667,31 +1005,42 @@ public:
         bitmap_.biBitCount = monochrome_ ? 8 : 32;
         bitmap_.biCompression = BI_RGB;
         bitmap_.biSizeImage = static_cast<DWORD>(frameBytes);
+        if (monochrome_) bitmap_.biClrUsed = 256;
 
-        struct {
-            BITMAPINFOHEADER header;
-            RGBQUAD colors[256];
-        } grayFormat{};
-        if (monochrome_) {
-            bitmap_.biClrUsed = 256;
-            grayFormat.header = bitmap_;
-            for (int level = 0; level < 256; ++level) {
-                const auto value = static_cast<BYTE>(level);
-                grayFormat.colors[level] = {value, value, value, 0};
+        AviContainer::Stream stream;
+        stream.width = width_;
+        stream.height = height_;
+        stream.scale = static_cast<DWORD>(std::max(frame.frame_rate_D, 1));
+        stream.rate = static_cast<DWORD>(std::max(frame.frame_rate_N, 1));
+        stream.suggestedBuffer = static_cast<DWORD>(frameBytes);
+        if (lagarith) {
+            OpenCodec(codecState);
+            stream.handler = kLagarithFourCC;
+            stream.chunkId = mmioFOURCC('0', '0', 'd', 'c');
+            stream.format = outputFormat_;
+            stream.suggestedBuffer = static_cast<DWORD>(compressed_.size());
+        } else {
+            stream.handler = mmioFOURCC('D', 'I', 'B', ' ');
+            stream.chunkId = mmioFOURCC('0', '0', 'd', 'b');
+            const auto* header = reinterpret_cast<const uint8_t*>(&bitmap_);
+            stream.format.assign(header, header + sizeof(bitmap_));
+            if (monochrome_) {
+                for (int level = 0; level < 256; ++level) {
+                    const auto value = static_cast<uint8_t>(level);
+                    stream.format.insert(stream.format.end(), {value, value, value, 0});
+                }
             }
         }
-        const HRESULT formatResult = monochrome_
-            ? AVIStreamSetFormat(stream_, 0, &grayFormat, sizeof(grayFormat))
-            : AVIStreamSetFormat(compressedStream_ ? compressedStream_ : stream_, 0,
-                                 &bitmap_, sizeof(bitmap_));
-        if (formatResult != AVIERR_OK) {
-            FinishResources();
-            CheckAviResult(formatResult, L"Setting AVI video format");
+        try {
+            container_ = std::make_unique<AviContainer>(path, stream, segmentBytes);
+        } catch (...) {
+            CloseCodec();
+            throw;
         }
     }
 
     ~AviWriter() override {
-        FinishResources();
+        try { Finish(); } catch (...) {}
     }
 
     void Write(const NDIlib_video_frame_v2_t& frame) override {
@@ -706,22 +1055,85 @@ public:
         } else {
             CopyBottomUp(frame, buffer_.data(), rowBytes_);
         }
+        if (!container_) throw std::runtime_error("The AVI file is already closed.");
 
-        if (frameIndex_ == LONG_MAX) {
-            throw std::runtime_error("The AVI recording reached its frame limit.");
+        if (!codec_) {
+            container_->WriteFrame(buffer_.data(), buffer_.size(), true);
+            return;
         }
-        const HRESULT result = AVIStreamWrite(
-            compressedStream_ ? compressedStream_ : stream_, frameIndex_, 1, buffer_.data(),
-            static_cast<LONG>(buffer_.size()), AVIIF_KEYFRAME, nullptr, nullptr);
-        CheckAviResult(result, L"Writing AVI video frame");
+        auto* output = reinterpret_cast<BITMAPINFOHEADER*>(outputFormat_.data());
+        DWORD chunkId = 0;
+        DWORD flags = 0;
+        const DWORD result = ICCompress(codec_, ICCOMPRESS_KEYFRAME, output, compressed_.data(),
+                                        &bitmap_, buffer_.data(), &chunkId, &flags, frameIndex_, 0,
+                                        quality_, nullptr, nullptr);
+        if (result != ICERR_OK || output->biSizeImage == 0 || output->biSizeImage > compressed_.size()) {
+            throw std::runtime_error("The Lagarith encoder could not compress a video frame.");
+        }
+        container_->WriteFrame(compressed_.data(), output->biSizeImage, true);
         ++frameIndex_;
     }
 
     void Finish() override {
-        FinishResources();
+        const std::unique_ptr<AviContainer> container = std::move(container_);
+        try {
+            if (container) container->Close();
+        } catch (...) {
+            CloseCodec();
+            throw;
+        }
+        CloseCodec();
     }
 
 private:
+    // Compresses with the Lagarith VFW codec directly, using the saved codec settings.
+    void OpenCodec(const std::vector<uint8_t>& state) {
+        codec_ = ICOpen(ICTYPE_VIDEO, kLagarithFourCC, ICMODE_COMPRESS);
+        if (!codec_) {
+            throw std::runtime_error(
+                "Lagarith encoder is unavailable. Install the 64-bit Lagarith VFW codec.");
+        }
+        try {
+            if (!state.empty()) {
+                std::vector<uint8_t> settings = state;
+                if (ICSetState(codec_, settings.data(), static_cast<DWORD>(settings.size())) < 0) {
+                    throw std::runtime_error("The Lagarith settings could not be applied.");
+                }
+            }
+            const DWORD formatSize = ICCompressGetFormatSize(codec_, &bitmap_);
+            if (formatSize < sizeof(BITMAPINFOHEADER) || formatSize > 64 * 1024) {
+                throw std::runtime_error("The Lagarith encoder did not accept the video format.");
+            }
+            outputFormat_.assign(formatSize, 0);
+            auto* output = reinterpret_cast<BITMAPINFOHEADER*>(outputFormat_.data());
+            if (ICCompressGetFormat(codec_, &bitmap_, output) != ICERR_OK ||
+                ICCompressBegin(codec_, &bitmap_, output) != ICERR_OK) {
+                throw std::runtime_error("The Lagarith encoder could not start.");
+            }
+            compressing_ = true;
+            const DWORD maxBytes = ICCompressGetSize(codec_, &bitmap_, output);
+            if (maxBytes == 0 || maxBytes > static_cast<DWORD>(LONG_MAX)) {
+                throw std::runtime_error("The Lagarith encoder reported an invalid frame size.");
+            }
+            compressed_.resize(maxBytes);
+            DWORD quality = 0;
+            ICSendMessage(codec_, ICM_GETDEFAULTQUALITY, reinterpret_cast<DWORD_PTR>(&quality),
+                          sizeof(quality));
+            quality_ = quality ? quality : 10000;
+        } catch (...) {
+            CloseCodec();
+            throw;
+        }
+    }
+
+    void CloseCodec() {
+        if (!codec_) return;
+        if (compressing_) ICCompressEnd(codec_);
+        compressing_ = false;
+        ICClose(codec_);
+        codec_ = nullptr;
+    }
+
     void EnsureMatchingFrame(const NDIlib_video_frame_v2_t& frame) const {
         ValidateFrame(frame);
         if (frame.xres != width_ || frame.yres != height_) {
@@ -729,38 +1141,20 @@ private:
         }
     }
 
-    void FinishResources() {
-        if (compressedStream_) {
-            AVIStreamRelease(compressedStream_);
-            compressedStream_ = nullptr;
-        }
-        if (stream_) {
-            AVIStreamRelease(stream_);
-            stream_ = nullptr;
-        }
-        if (file_) {
-            AVIFileRelease(file_);
-            file_ = nullptr;
-        }
-        if (initialized_) {
-            AVIFileExit();
-            initialized_ = false;
-        }
-    }
-
     int width_;
     int height_;
     size_t rowBytes_;
     size_t outputRowBytes_ = 0;
-    PAVIFILE file_ = nullptr;
-    PAVISTREAM stream_ = nullptr;
-    PAVISTREAM compressedStream_ = nullptr;
     BITMAPINFOHEADER bitmap_{};
     std::vector<uint8_t> buffer_;
-    std::vector<uint8_t> codecState_;
     bool monochrome_ = false;
+    HIC codec_ = nullptr;
+    bool compressing_ = false;
+    DWORD quality_ = 10000;
+    std::vector<uint8_t> outputFormat_;
+    std::vector<uint8_t> compressed_;
     LONG frameIndex_ = 0;
-    bool initialized_ = false;
+    std::unique_ptr<AviContainer> container_;
 };
 
 void ApplyRateControl(IMFSinkWriter* writer, DWORD streamIndex, UINT32 bitrate, bool variable) {
@@ -783,7 +1177,7 @@ void ApplyRateControl(IMFSinkWriter* writer, DWORD streamIndex, UINT32 bitrate, 
 
 class Mp4Writer final : public VideoWriter {
 public:
-    Mp4Writer(const std::wstring& path, const NDIlib_video_frame_v2_t& frame, bool hevc = false,
+    Mp4Writer(const std::wstring& path, const NDIlib_video_frame_v2_t& frame,
               std::optional<UINT32> bitrate = std::nullopt, bool variableBitrate = false)
         : width_(frame.xres), height_(frame.yres), rowBytes_(ValidateFrame(frame)) {
         if (static_cast<size_t>(height_) > std::numeric_limits<DWORD>::max() / rowBytes_) {
@@ -796,22 +1190,18 @@ public:
         CheckHResult(MFStartup(MF_VERSION), L"Starting Media Foundation");
         mfStarted_ = true;
         try {
-            ComPtr<IMFAttributes> writerAttributes;
-            if (hevc) {
-                CheckHResult(MFCreateAttributes(&writerAttributes, 1),
-                             L"Creating HEVC encoder settings");
-                CheckHResult(writerAttributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE),
-                             L"Enabling hardware encoding");
-            }
-            CheckHResult(MFCreateSinkWriterFromURL(path.c_str(), nullptr, writerAttributes.Get(), &sinkWriter_),
+            ComPtr<IMFByteStream> output;
+            CheckHResult(MFCreateFile(MF_ACCESSMODE_WRITE, MF_OPENMODE_FAIL_IF_EXIST,
+                                     MF_FILEFLAGS_NONE, path.c_str(), &output),
+                         L"Creating MP4 file");
+            CheckHResult(MFCreateSinkWriterFromURL(path.c_str(), output.Get(), nullptr, &sinkWriter_),
                          L"Creating MP4 writer");
 
             ComPtr<IMFMediaType> outputType;
             CheckHResult(MFCreateMediaType(&outputType), L"Creating MP4 output type");
             CheckHResult(outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video),
                          L"Setting MP4 media type");
-            CheckHResult(outputType->SetGUID(MF_MT_SUBTYPE,
-                                              hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264),
+            CheckHResult(outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264),
                          L"Selecting MP4 compression");
             CheckHResult(outputType->SetUINT32(MF_MT_AVG_BITRATE, bitrate.value_or(Bitrate())),
                          L"Setting MP4 bitrate");
@@ -848,25 +1238,12 @@ public:
                          L"Setting MP4 input frame rate");
             CheckHResult(MFSetAttributeRatio(inputType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1),
                          L"Setting MP4 input pixel aspect ratio");
-            const HRESULT inputResult = sinkWriter_->SetInputMediaType(streamIndex_, inputType.Get(), nullptr);
-            if (FAILED(inputResult) && hevc) {
-                throw std::runtime_error(
-                    "Could not configure H.265/HEVC encoding (HRESULT " +
-                    std::to_string(static_cast<unsigned int>(inputResult)) +
-                    "). Check that a compatible Windows HEVC encoder is installed.");
-            }
-            CheckHResult(inputResult, L"Configuring MP4 video input");
+            CheckHResult(sinkWriter_->SetInputMediaType(streamIndex_, inputType.Get(), nullptr),
+                         L"Configuring MP4 video input");
             if (bitrate.has_value()) {
                 ApplyRateControl(sinkWriter_.Get(), streamIndex_, *bitrate, variableBitrate);
             }
-            const HRESULT beginResult = sinkWriter_->BeginWriting();
-            if (FAILED(beginResult) && hevc) {
-                throw std::runtime_error(
-                    "Could not start H.265/HEVC encoding (HRESULT " +
-                    std::to_string(static_cast<unsigned int>(beginResult)) +
-                    "). Check that a compatible Windows HEVC encoder is installed.");
-            }
-            CheckHResult(beginResult, L"Starting MP4 recording");
+            CheckHResult(sinkWriter_->BeginWriting(), L"Starting MP4 recording");
             buffer_.resize(rowBytes_ * height_);
         } catch (...) {
             if (sinkWriter_) {
@@ -1050,9 +1427,7 @@ std::unique_ptr<VideoWriter> CreateWriter(const RecordingOptions& options,
     } else if (options.format == RecordingFormat::LagarithAvi) {
         writer = std::make_unique<AviWriter>(options.path, outputFrame, true, options.codecState);
     } else {
-        writer = std::make_unique<Mp4Writer>(
-            options.path, outputFrame, options.format == RecordingFormat::HevcMp4, options.bitrate,
-            options.variableBitrate);
+        writer = std::make_unique<Mp4Writer>(options.path, outputFrame, options.bitrate, options.variableBitrate);
     }
     if (options.monochrome && options.format != RecordingFormat::UncompressedAvi) {
         writer = std::make_unique<GreenToGrayWriter>(std::move(writer));
@@ -1197,11 +1572,72 @@ bool WriteQueuedFrames(CameraQueue& queue, const RecordingOptions& options) {
     return writer != nullptr;
 }
 
-void PostRecordingResult(const std::string& error, bool wroteFrames) {
+std::string WideToUtf8(const std::wstring& value);
+
+// NDI reports a running total of dropped frames. Returns true when the total grew.
+bool UpdateDroppedFrames(uint64_t reportedTotal) {
+    if (reportedTotal <= g_droppedFrames.load()) return false;
+    g_droppedFrames.store(reportedTotal);
+    return true;
+}
+
+std::wstring DroppedFramesStatusText(uint64_t count) {
+    return L"Recording video... " + std::to_wstring(count) + L" frame(s) dropped by NDI.";
+}
+
+// The drop report sits beside the video and shares its name: video.mp4 -> video.txt.
+std::wstring DropReportPath(const std::wstring& videoPath) {
+    const auto dot = videoPath.find_last_of(L'.');
+    const auto slash = videoPath.find_last_of(L"\\/");
+    const bool hasExtension = dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash);
+    return (hasExtension ? videoPath.substr(0, dot) : videoPath) + L".txt";
+}
+
+std::wstring DropReportText(const std::wstring& videoPath, const std::wstring& source,
+                            uint64_t dropped, ULONGLONG durationMs, const std::string& error) {
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    wchar_t when[32]{};
+    swprintf_s(when, L"%04u-%02u-%02u %02u:%02u:%02u", static_cast<unsigned>(now.wYear),
+               static_cast<unsigned>(now.wMonth), static_cast<unsigned>(now.wDay),
+               static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute),
+               static_cast<unsigned>(now.wSecond));
+    const ULONGLONG seconds = durationMs / 1000;
+    wchar_t duration[32]{};
+    swprintf_s(duration, L"%02llu:%02llu:%02llu", seconds / 3600, (seconds / 60) % 60, seconds % 60);
+    std::wstring text = L"NDI-Recorder dropped frame report\r\n";
+    text += L"Video file: " + videoPath + L"\r\n";
+    text += L"NDI source: " + source + L"\r\n";
+    text += L"Report written: " + std::wstring(when) + L"\r\n";
+    text += L"Recording time: " + std::wstring(duration) + L"\r\n";
+    text += L"Video frames dropped by the NDI receiver: " + std::to_wstring(dropped) + L"\r\n";
     if (!error.empty()) {
-        PostStatus(L"Recording failed: " + std::wstring(error.begin(), error.end()));
+        text += L"Recording ended with an error: " + std::wstring(error.begin(), error.end()) + L"\r\n";
+    }
+    text += L"Recording continued after the drops. The saved video has gaps where frames were lost; "
+            L"with a fixed Record FPS the previous frame is repeated to keep the real-time duration.\r\n";
+    return text;
+}
+
+bool WriteDropReport(const std::wstring& reportPath, const std::wstring& text) {
+    std::ofstream file(reportPath, std::ios::binary | std::ios::trunc);
+    if (!file) return false;
+    const std::string utf8 = WideToUtf8(text);
+    file.write("\xEF\xBB\xBF", 3);
+    file.write(utf8.data(), static_cast<std::streamsize>(utf8.size()));
+    return static_cast<bool>(file);
+}
+
+void PostRecordingResult(const std::string& error, bool wroteFrames, uint64_t dropped = 0,
+                         const std::wstring& dropNote = {}) {
+    std::wstring dropText;
+    if (dropped > 0) {
+        dropText = L" " + std::to_wstring(dropped) + L" frame(s) dropped by NDI." + dropNote;
+    }
+    if (!error.empty()) {
+        PostStatus(L"Recording failed: " + std::wstring(error.begin(), error.end()) + dropText);
     } else if (wroteFrames) {
-        PostStatus(L"Recording saved.");
+        PostStatus(L"Recording saved." + dropText);
     } else {
         PostStatus(L"Stopped before video arrived; no file was created.");
     }
@@ -1256,9 +1692,10 @@ void Record(RecordingOptions options) {
             }
             NDIlib_recv_performance_t dropped{};
             NDIlib_recv_get_performance(receiver.get(), nullptr, &dropped);
-            if (dropped.video_frames > 0) {
-                throw std::runtime_error("NDI receiver dropped " +
-                    std::to_string(dropped.video_frames) + " video frame(s).");
+            // Dropped frames are counted and reported but do not stop the recording.
+            if (dropped.video_frames > 0 &&
+                UpdateDroppedFrames(static_cast<uint64_t>(dropped.video_frames))) {
+                PostStatus(DroppedFramesStatusText(g_droppedFrames.load()));
             }
         }
     } catch (const std::exception& error) {
@@ -1276,7 +1713,19 @@ void Record(RecordingOptions options) {
         std::lock_guard<std::mutex> lock(queue.mutex);
         writerError = queue.error;
     }
-    PostRecordingResult(writerError, wroteFrames);
+    const uint64_t dropped = g_droppedFrames.load();
+    std::wstring dropNote;
+    if (dropped > 0 && wroteFrames) {
+        const std::wstring reportPath = DropReportPath(options.path);
+        const ULONGLONG start = g_recordStart.load();
+        const ULONGLONG end = g_recordEnd.load();
+        const bool written = WriteDropReport(reportPath,
+            DropReportText(options.path, options.source.name, dropped,
+                           start && end > start ? end - start : 0, writerError));
+        dropNote = written ? L" Report: " + reportPath.substr(reportPath.find_last_of(L"\\/") + 1)
+                           : L" The drop report could not be saved.";
+    }
+    PostRecordingResult(writerError, wroteFrames, dropped, dropNote);
 }
 
 // The preview can fill most of the window, so it keeps up to 1280x720 pixels to stay sharp.
@@ -1530,8 +1979,9 @@ RECT FitPreviewImage(const RECT& area, int frameWidth, int frameHeight) {
     return {x, y, x + width, y + height};
 }
 
-PreviewView ClampPreviewView(PreviewView view, const RECT& area, int frameWidth, int frameHeight) {
-    view.zoom = std::clamp(view.zoom, 1.0, kMaxPreviewZoom);
+PreviewView ClampPreviewView(PreviewView view, const RECT& area, int frameWidth, int frameHeight,
+                             double maxZoom = kMaxPreviewZoom) {
+    view.zoom = std::clamp(view.zoom, 1.0, maxZoom);
     const RECT fit = FitPreviewImage(area, frameWidth, frameHeight);
     const double maxPanX = std::max(0.0, ((fit.right - fit.left) * view.zoom - area.right) / 2.0);
     const double maxPanY = std::max(0.0, ((fit.bottom - fit.top) * view.zoom - area.bottom) / 2.0);
@@ -1541,9 +1991,9 @@ PreviewView ClampPreviewView(PreviewView view, const RECT& area, int frameWidth,
 }
 
 RECT PreviewImageRect(const RECT& area, int frameWidth, int frameHeight,
-                      const PreviewView& view = {}) {
+                      const PreviewView& view = {}, double maxZoom = kMaxPreviewZoom) {
     if (frameWidth <= 0 || frameHeight <= 0) return {};
-    const PreviewView clamped = ClampPreviewView(view, area, frameWidth, frameHeight);
+    const PreviewView clamped = ClampPreviewView(view, area, frameWidth, frameHeight, maxZoom);
     const RECT fit = FitPreviewImage(area, frameWidth, frameHeight);
     const int width = std::max(1, static_cast<int>((fit.right - fit.left) * clamped.zoom));
     const int height = std::max(1, static_cast<int>((fit.bottom - fit.top) * clamped.zoom));
@@ -1765,15 +2215,16 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
         if (fresh && area.right > 0 && area.bottom > 0) {
             const RECT image = PreviewImageRect(area, frame->width, frame->height,
                                                 g_recordView);
-            // Clear only the letterbox bars so a black frame is never painted over live video.
+            // Clear only the area around the video so a black frame is never painted over live video.
             const RECT bars[] = {
                 {0, 0, area.right, image.top},
                 {0, image.bottom, area.right, area.bottom},
                 {0, image.top, image.left, image.bottom},
                 {image.right, image.top, area.right, image.bottom}
             };
+            SetDCBrushColor(dc, kVideoBackdropColor);
             for (const auto& bar : bars)
-                FillRect(dc, &bar, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+                FillRect(dc, &bar, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             BITMAPINFO bitmap{};
             bitmap.bmiHeader.biSize = sizeof(bitmap.bmiHeader);
             bitmap.bmiHeader.biWidth = frame->width;
@@ -1819,7 +2270,8 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
                 DeleteObject(maskBrush);
             }
         } else {
-            FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            SetDCBrushColor(dc, kVideoBackdropColor);
+            FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             const wchar_t* text = !error.empty() ? error.c_str() :
                 (g_previewName.empty() ? L"Select a video source" : L"Waiting for video...");
             SetBkMode(dc, TRANSPARENT);
@@ -1833,20 +2285,6 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
 }
 
 void EnableRecordingControls(bool enabled);
-
-struct alignas(DWORD) DialogTemplate {
-    DLGTEMPLATE base{};
-    WORD menu = 0;
-    WORD windowClass = 0;
-    WORD title = 0;
-
-    DialogTemplate() {
-        base.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
-        base.cx = 280;
-        base.cy = 200;
-    }
-};
-static_assert(offsetof(DialogTemplate, menu) == sizeof(DLGTEMPLATE), "Unexpected dialog layout.");
 
 // The folder of the running exe, with a trailing backslash.
 std::wstring AppFolder() {
@@ -2180,6 +2618,7 @@ void RefreshSources() {
     }
     SyncSourceList();
     UpdatePreviewSource();
+    SyncCalibrationSource();
 }
 
 bool IsAviFormatIndex(LRESULT format) {
@@ -2402,10 +2841,6 @@ std::wstring GenerateRecordingFileName() {
     return name;
 }
 
-constexpr int kOverwriteOutput = 2301;
-constexpr int kNumberedOutput = 2302;
-constexpr int kChooseOutput = 2303;
-
 std::optional<DWORD> OutputPathAttributes(const std::wstring& path) {
     const DWORD attributes = GetFileAttributesW(path.c_str());
     if (attributes != INVALID_FILE_ATTRIBUTES) return attributes;
@@ -2415,7 +2850,8 @@ std::optional<DWORD> OutputPathAttributes(const std::wstring& path) {
                              std::to_string(error) + ").");
 }
 
-std::wstring NumberedOutputPath(const std::wstring& path) {
+std::wstring AvailableOutputPath(const std::wstring& path) {
+    if (!OutputPathAttributes(path)) return path;
     const auto dot = path.find_last_of(L'.');
     const auto slash = path.find_last_of(L"\\/");
     const bool hasExtension = dot != std::wstring::npos &&
@@ -2427,59 +2863,6 @@ std::wstring NumberedOutputPath(const std::wstring& path) {
         if (!OutputPathAttributes(candidate)) return candidate;
     }
     throw std::runtime_error("No unused numbered output filename is available.");
-}
-
-INT_PTR CALLBACK ExistingOutputDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
-    if (message == WM_INITDIALOG) {
-        const auto& path = *reinterpret_cast<const std::wstring*>(lParam);
-        SetWindowTextW(dialog, L"Output file already exists");
-        const auto control = [&](const wchar_t* type, const wchar_t* text, DWORD style,
-                                 int y, int height, int id) {
-            return CreateWindowW(type, text, WS_CHILD | WS_VISIBLE | style, 15, y, 470, height,
-                dialog, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
-        };
-        if (!control(L"STATIC", L"A recording already exists at this path:", 0, 15, 22, 0) ||
-            !control(L"STATIC", path.c_str(), SS_PATHELLIPSIS, 42, 24, 0) ||
-            !control(L"BUTTON", L"Overwrite existing file (replace its contents)",
-                     WS_TABSTOP | BS_PUSHBUTTON, 82, 34, kOverwriteOutput) ||
-            !control(L"BUTTON", L"Use numbered filename (keep existing file)",
-                     WS_TABSTOP | BS_PUSHBUTTON, 124, 34, kNumberedOutput) ||
-            !control(L"BUTTON", L"Choose another filename...",
-                     WS_TABSTOP | BS_PUSHBUTTON, 166, 34, kChooseOutput) ||
-            !control(L"BUTTON", L"Cancel",
-                     WS_TABSTOP | BS_DEFPUSHBUTTON, 208, 34, IDCANCEL)) {
-            EndDialog(dialog, -1);
-            return TRUE;
-        }
-        SetWindowPos(dialog, nullptr, 0, 0, 520, 300, SWP_NOMOVE | SWP_NOZORDER);
-        SendMessageW(dialog, DM_SETDEFID, IDCANCEL, 0);
-        SetFocus(GetDlgItem(dialog, IDCANCEL));
-        return FALSE;
-    }
-    if (message == WM_CLOSE) {
-        EndDialog(dialog, IDCANCEL);
-        return TRUE;
-    }
-    if (message == WM_COMMAND) {
-        switch (LOWORD(wParam)) {
-        case kOverwriteOutput:
-        case kNumberedOutput:
-        case kChooseOutput:
-        case IDCANCEL:
-            EndDialog(dialog, LOWORD(wParam));
-            return TRUE;
-        }
-    }
-    return FALSE;
-}
-
-INT_PTR ChooseExistingOutputAction(const std::wstring& path) {
-    DialogTemplate definition;
-    definition.base.style |= DS_CENTER;
-    const INT_PTR result = DialogBoxIndirectParamW(GetModuleHandleW(nullptr), &definition.base,
-        g_window, ExistingOutputDialogProc, reinterpret_cast<LPARAM>(&path));
-    if (result == -1) throw std::runtime_error("Could not open the existing-file options dialog.");
-    return result;
 }
 
 constexpr ULONGLONG kGigabyte = 1024ULL * 1024 * 1024;
@@ -2529,18 +2912,18 @@ std::wstring CurrentOutputFolder() {
     return FolderOfPath(path);
 }
 
+std::optional<ULONGLONG> RecordingFileSize() {
+    if (!g_recording || !g_recordStart.load()) return std::nullopt;
+    return FileSizeOf(g_recordingPath);
+}
+
 // Estimated write rate from the file's growth, available after 10 seconds of recording.
-std::optional<double> RecordingBytesPerSecond() {
+std::optional<double> RecordingBytesPerSecond(std::optional<ULONGLONG> size) {
     const ULONGLONG start = g_recordStart.load();
-    if (!g_recording || g_stopRequested.load() || start == 0) return std::nullopt;
+    if (!g_recording || g_stopRequested.load() || start == 0 || !size) return std::nullopt;
     const ULONGLONG elapsedMs = GetTickCount64() - start;
     if (elapsedMs < 10000) return std::nullopt;
-    WIN32_FIND_DATAW data{};
-    const HANDLE find = FindFirstFileW(g_recordingPath.c_str(), &data);
-    if (find == INVALID_HANDLE_VALUE) return std::nullopt;
-    FindClose(find);
-    const ULONGLONG size = (static_cast<ULONGLONG>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-    return static_cast<double>(size) / (static_cast<double>(elapsedMs) / 1000.0);
+    return static_cast<double>(*size) / (static_cast<double>(elapsedMs) / 1000.0);
 }
 
 struct DiskStatus {
@@ -2548,6 +2931,7 @@ struct DiskStatus {
     std::optional<ULONGLONG> freeBytes;
     std::optional<ULONGLONG> totalBytes;
     DiskSpaceLevel level = DiskSpaceLevel::Unknown;
+    std::optional<ULONGLONG> recordingBytes;
     std::optional<double> bytesPerSecond;
 };
 
@@ -2561,7 +2945,8 @@ DiskStatus CurrentDiskStatus() {
         status.totalBytes = totalBytes.QuadPart;
     }
     status.level = ClassifyDiskSpace(status.freeBytes);
-    status.bytesPerSecond = RecordingBytesPerSecond();
+    status.recordingBytes = RecordingFileSize();
+    status.bytesPerSecond = RecordingBytesPerSecond(status.recordingBytes);
     return status;
 }
 
@@ -2620,8 +3005,7 @@ void StartRecording() {
     options.monochrome = SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == kColorMonochrome;
     const LRESULT selectedFormat = SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0);
     options.format = selectedFormat == kFormatAvi ? RecordingFormat::UncompressedAvi :
-        (selectedFormat == kFormatHevc ? RecordingFormat::HevcMp4 :
-        (selectedFormat == kFormatLagarith ? RecordingFormat::LagarithAvi : RecordingFormat::H264Mp4));
+        (selectedFormat == kFormatLagarith ? RecordingFormat::LagarithAvi : RecordingFormat::H264Mp4);
     if (selectedFormat == kFormatLagarith) {
         HIC codec = ICOpen(ICTYPE_VIDEO, kLagarithFourCC, ICMODE_COMPRESS);
         if (!codec) {
@@ -2656,29 +3040,8 @@ void StartRecording() {
         path += extension;
     }
     options.path = std::move(path);
-    SetWindowTextW(g_pathControl, options.path.c_str());
-
     try {
-        while (const auto attributes = OutputPathAttributes(options.path)) {
-            if (*attributes & FILE_ATTRIBUTE_DIRECTORY) {
-                throw std::runtime_error("The output path is a directory.");
-            }
-            const INT_PTR action = ChooseExistingOutputAction(options.path);
-            if (action == IDCANCEL) return;
-            if (action == kOverwriteOutput) break;
-            if (action == kNumberedOutput) {
-                options.path = NumberedOutputPath(options.path);
-                break;
-            }
-            if (action != kChooseOutput) {
-                throw std::runtime_error("No valid existing-file action was selected.");
-            }
-            if (!BrowseForOutputPath()) return;
-            const int length = GetWindowTextLengthW(g_pathControl);
-            options.path.resize(static_cast<size_t>(length) + 1);
-            GetWindowTextW(g_pathControl, options.path.data(), length + 1);
-            options.path.resize(static_cast<size_t>(length));
-        }
+        options.path = AvailableOutputPath(options.path);
         SetWindowTextW(g_pathControl, options.path.c_str());
     } catch (const std::exception& error) {
         const std::string message = error.what();
@@ -2694,6 +3057,7 @@ void StartRecording() {
     g_requestedStopTime.store(0);
     g_recordStart.store(0);
     g_recordEnd.store(0);
+    g_droppedFrames.store(0);
     UpdateRecordingTimer();
     g_recordingPath = options.path;
     g_recording = true;
@@ -2721,8 +3085,11 @@ void StopRecording() {
         std::chrono::steady_clock::now().time_since_epoch()).count());
     g_stopRequested.store(true);
     if (g_recordStart.load()) g_recordEnd.store(GetTickCount64());
-    SetStatus(L"Finalizing buffered frames...");
+    SetStatus(L"Saving video... Wait until it is saved before starting a new recording.");
     EnableWindow(g_recordControl, FALSE);
+    SetWindowTextW(g_recordControl, L"Saving video...");
+    InvalidateRect(g_recordControl, nullptr, FALSE);
+    InvalidateChrome();
     if (g_closing.load() && g_worker.joinable()) {
         g_worker.join();
     }
@@ -2789,6 +3156,8 @@ void RestoreDefaultSettings() {
                     kAppName, MB_OK | MB_ICONWARNING);
     }
 
+    g_otherFormatsOpen = false;
+    g_otherFpsOpen = false;
     SendMessageW(g_formatControl, CB_SETCURSEL, kDefaultFormat, 0);
     UpdatePathExtension();
     g_customBitrate = false;
@@ -2812,6 +3181,7 @@ void RestoreDefaultSettings() {
                     L"Lagarith settings", MB_OK | MB_ICONWARNING);
     }
     RefreshLagarithOptions();
+    if (g_window) LayoutControls(g_window);
     InvalidateChrome();
     SetStatus(L"Default settings restored.");
 }
@@ -2820,7 +3190,7 @@ void RestoreDefaultSettings() {
 // Main window. An icon rail switches between pages; the header line and badge show
 // the state. Buttons and cards are drawn by the application in a dark theme.
 
-enum class Page { Record, Settings };
+enum class Page { Record, Calibrate, Settings };
 Page g_page = Page::Record;
 
 // Option button groups. Each group writes the selection into a hidden combo box,
@@ -2938,7 +3308,7 @@ void FillEllipse(HDC dc, int left, int top, int right, int bottom, COLORREF colo
     SelectObject(dc, oldBrush);
 }
 
-enum class ButtonKind { Normal, Primary, Ghost, Danger, Rail, Segment, Record, Check, SourcePicker };
+enum class ButtonKind { Normal, Primary, Ghost, Danger, Rail, Segment, Record, Check, SourcePicker, Accent };
 
 struct ButtonStyle {
     ButtonKind kind = ButtonKind::Normal;
@@ -2977,6 +3347,10 @@ struct UiLayout {
     RECT zoomLabel{};
     RECT sourceHint{};
     RECT sourceInfo{};
+    RECT histogram{};
+    RECT calHint{};
+    RECT calInstruction{};
+    RECT calPoints{};
 };
 
 struct LagarithOptions {
@@ -3040,6 +3414,21 @@ std::wstring FormatGigabytes(ULONGLONG bytes) {
     return text;
 }
 
+std::wstring FormatRecordingSize(std::optional<ULONGLONG> bytes) {
+    if (!bytes) return L"N/A";
+    if (*bytes < 1024) return std::to_wstring(*bytes) + L" B";
+    const wchar_t* units[] = {L"KB", L"MB", L"GB", L"TB"};
+    double size = static_cast<double>(*bytes) / 1024.0;
+    size_t unit = 0;
+    while (size >= 1024.0 && unit + 1 < std::size(units)) {
+        size /= 1024.0;
+        ++unit;
+    }
+    wchar_t text[64]{};
+    swprintf_s(text, L"%.1f %s", size, units[unit]);
+    return text;
+}
+
 std::wstring FormatPercent(const std::optional<double>& value) {
     if (!value) return L"N/A";
     wchar_t text[16]{};
@@ -3056,10 +3445,9 @@ std::wstring FormatDuration(double seconds) {
 }
 
 std::wstring FormatName() {
-    static const wchar_t* const names[] = {
-        L"MP4 (H.264)", L"AVI (uncompressed)", L"MP4 (H.265/HEVC)", L"AVI (compressed Lagarith)"};
+    static const wchar_t* const names[] = {L"MP4 (H.264)", L"AVI (uncompressed)", L"AVI (compressed Lagarith)"};
     const LRESULT index = SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0);
-    return index >= 0 && index < 4 ? names[index] : L"-";
+    return index >= 0 && index < 3 ? names[index] : L"-";
 }
 
 std::wstring FrameRateName() {
@@ -3177,7 +3565,1107 @@ void UpdateConnectionState() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Calibrate page: live gray video from the selected NDI source and control of the Magewell
+// frame grabber's brightness and contrast, ported from Video Configuration Lite.
+
+constexpr double kMaxCalibrateZoom = 40.0;
+constexpr auto kFrameFreshness = std::chrono::seconds(3);
+constexpr ULONGLONG kOutcomeShownMs = 6000;
+constexpr COLORREF kPointOutline = RGB(0, 0, 0);
+constexpr COLORREF kBlackPointColor = RGB(255, 167, 38);
+constexpr COLORREF kWhitePointColor = RGB(50, 205, 50);
+constexpr COLORREF kSelectedPixelColor = RGB(255, 255, 0);
+
+enum class PickMode { None, Black, White };
+enum class DeviceOp { Connect, Apply, Calibrate };
+
+struct DeviceResult {
+    DeviceOp op = DeviceOp::Connect;
+    bool ok = false;
+    bool lost = false;
+    bool cancelled = false;
+    bool live = false;
+    bool finished = false;
+    grabber::VideoSettings settings;
+    grabber::Measurement last;
+    std::wstring message;
+};
+
+struct CalibrationSession {
+    std::atomic<bool> stop{false};
+    std::thread worker;
+    std::mutex mutex;
+    std::shared_ptr<const grabber::GrayFrame> frame;
+    std::wstring error;
+};
+
+CalibrationSession g_calSession;
+std::string g_calSourceName;
+std::string g_calSourceAddress;
+PreviewView g_calView;
+bool g_calDragging = false;
+bool g_calDragged = false;
+POINT g_calDragStart{};
+PreviewView g_calDragView;
+PickMode g_pickMode = PickMode::None;
+std::optional<POINT> g_selectedPixel;
+std::optional<POINT> g_blackPoint;
+std::optional<POINT> g_whitePoint;
+bool g_manualReady = false;
+
+// Only the device thread touches g_grabber; the UI thread starts one job at a time.
+grabber::MagewellClient g_grabber;
+bool g_grabberConnected = false;
+bool g_connectAttempted = false;
+bool g_deviceBusy = false;
+bool g_deviceLocks = false;
+std::thread g_deviceThread;
+std::atomic<bool> g_calCancel{false};
+bool g_calibrating = false;
+std::wstring g_calOutcome;
+bool g_calOutcomeOk = false;
+ULONGLONG g_calOutcomeAt = 0;
+int g_calBrightness = grabber::kDefaultBrightness;
+int g_calContrast = grabber::kDefaultContrast;
+int g_lastBrightness = grabber::kDefaultBrightness;
+int g_lastContrast = grabber::kDefaultContrast;
+bool g_updatingCal = false;
+
+void UpdateCalibrationControls();
+
+// --- Slider: a dark-themed horizontal track with a blue thumb.
+
+struct SliderState {
+    int minimum = 0;
+    int maximum = 100;
+    int value = 0;
+    bool dragging = false;
+};
+std::unordered_map<HWND, SliderState> g_sliders;
+
+int SliderValue(HWND slider) {
+    const auto found = g_sliders.find(slider);
+    return found == g_sliders.end() ? 0 : found->second.value;
+}
+
+void SliderSet(HWND slider, int value, bool notify) {
+    const auto found = g_sliders.find(slider);
+    if (found == g_sliders.end()) return;
+    SliderState& state = found->second;
+    value = std::clamp(value, state.minimum, state.maximum);
+    if (value == state.value) return;
+    state.value = value;
+    InvalidateRect(slider, nullptr, FALSE);
+    if (notify) {
+        SendMessageW(GetParent(slider), WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(slider), kSliderChanged),
+                     reinterpret_cast<LPARAM>(slider));
+    }
+}
+
+LRESULT CALLBACK SliderProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    const auto found = g_sliders.find(window);
+    if (found == g_sliders.end()) return DefWindowProcW(window, message, wParam, lParam);
+    SliderState& state = found->second;
+    const auto fromX = [&](int x) {
+        RECT client{};
+        GetClientRect(window, &client);
+        const double span = std::max(1, static_cast<int>(client.right) - 12);
+        const double fraction = std::clamp((x - 6) / span, 0.0, 1.0);
+        return state.minimum + static_cast<int>(std::lround(fraction * (state.maximum - state.minimum)));
+    };
+    switch (message) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_GETDLGCODE:
+        return DLGC_WANTARROWS;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        HDC dc = BeginPaint(window, &paint);
+        RECT client{};
+        GetClientRect(window, &client);
+        FillColor(dc, client, kCardColor);
+        const bool enabled = IsWindowEnabled(window) != FALSE;
+        const int middle = client.bottom / 2;
+        FillColor(dc, {6, middle - 2, client.right - 6, middle + 1}, enabled ? RGB(221, 221, 221) : RGB(70, 70, 70));
+        const int range = std::max(1, state.maximum - state.minimum);
+        const int x = 6 + static_cast<int>(static_cast<int64_t>(state.value - state.minimum) *
+                                           (client.right - 12) / range);
+        const RECT thumb{x - 5, middle - 10, x + 5, middle + 10};
+        FillColor(dc, thumb, enabled ? RGB(0, 120, 215) : RGB(85, 85, 85));
+        if (enabled && GetFocus() == window) FrameColor(dc, thumb, kCyanColor);
+        EndPaint(window, &paint);
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+        if (!IsWindowEnabled(window)) return 0;
+        SetFocus(window);
+        SetCapture(window);
+        state.dragging = true;
+        SliderSet(window, fromX(static_cast<short>(LOWORD(lParam))), true);
+        return 0;
+    case WM_MOUSEMOVE:
+        if (state.dragging) SliderSet(window, fromX(static_cast<short>(LOWORD(lParam))), true);
+        return 0;
+    case WM_LBUTTONUP:
+        if (state.dragging) {
+            state.dragging = false;
+            ReleaseCapture();
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        state.dragging = false;
+        return 0;
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    case WM_KEYDOWN: {
+        int step = 0;
+        switch (wParam) {
+        case VK_LEFT: case VK_DOWN: step = -1; break;
+        case VK_RIGHT: case VK_UP: step = 1; break;
+        case VK_PRIOR: step = 10; break;
+        case VK_NEXT: step = -10; break;
+        case VK_HOME: SliderSet(window, state.minimum, true); return 0;
+        case VK_END: SliderSet(window, state.maximum, true); return 0;
+        default: break;
+        }
+        if (step) SliderSet(window, state.value + step, true);
+        return 0;
+    }
+    default:
+        break;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+HMENU ControlId(int id);
+
+HWND CreateSlider(HWND window, int id, int minimum, int maximum, int value) {
+    const HWND slider = CreateWindowW(kSliderClass, L"", WS_CHILD | WS_TABSTOP, 0, 0, 0, 0, window,
+                                      ControlId(id), GetModuleHandleW(nullptr), nullptr);
+    g_sliders[slider] = SliderState{minimum, maximum, value, false};
+    g_pageControls.push_back(slider);
+    return slider;
+}
+
+// --- Gray video receiver: runs only while the Calibrate page is open.
+
+void CalibrationReceive(NdiSource source, CalibrationSession* session) {
+    try {
+        NDIlib_recv_create_v3_t settings;
+        settings.source_to_connect_to = NDIlib_source_t(source.ndiName.c_str(), source.address.c_str());
+        settings.color_format = NDIlib_recv_color_format_UYVY_BGRA;
+        settings.bandwidth = NDIlib_recv_bandwidth_highest;
+        settings.allow_video_fields = false;
+        settings.p_ndi_recv_name = APP_NAME_A " Calibration";
+        std::unique_ptr<NDIlib_recv_instance_type, ReceiverDeleter> receiver(NDIlib_recv_create_v3(&settings));
+        if (!receiver) throw std::runtime_error("Could not create the calibration video receiver.");
+        auto lastUpdate = std::chrono::steady_clock::time_point{};
+        while (!session->stop.load()) {
+            NDIlib_video_frame_v2_t frame{};
+            const auto frameType = NDIlib_recv_capture_v3(receiver.get(), &frame, nullptr, nullptr, 250);
+            if (frameType == NDIlib_frame_type_video) {
+                VideoFrameGuard guard{receiver.get(), &frame};
+                const auto now = std::chrono::steady_clock::now();
+                if (now - lastUpdate < std::chrono::milliseconds(66)) continue;
+                if (frame.FourCC != NDIlib_FourCC_video_type_UYVY) {
+                    throw std::runtime_error("Unsupported NDI frame format; UYVY is required for measurement.");
+                }
+                const int stride = frame.line_stride_in_bytes == 0 ? frame.xres * 2 : frame.line_stride_in_bytes;
+                auto gray = grabber::ExtractUyvy(frame.p_data, static_cast<size_t>(std::max(stride, 0)) *
+                                                 static_cast<size_t>(std::max(frame.yres, 0)),
+                                                 frame.xres, frame.yres, stride);
+                gray->received = now;
+                {
+                    std::lock_guard<std::mutex> lock(session->mutex);
+                    session->frame = std::move(gray);
+                    session->error.clear();
+                }
+                lastUpdate = now;
+            } else if (frameType == NDIlib_frame_type_error) {
+                throw std::runtime_error("The video connection was lost.");
+            }
+        }
+    } catch (const std::exception& error) {
+        const std::wstring message = Utf8ToWide(error.what());
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->frame.reset();
+        session->error = message;
+    } catch (...) {
+        std::lock_guard<std::mutex> lock(session->mutex);
+        session->frame.reset();
+        session->error = L"Video failed with an unexpected error.";
+    }
+}
+
+void StopCalibrationReceiver() {
+    g_calSession.stop.store(true);
+    if (g_calSession.worker.joinable()) g_calSession.worker.join();
+    {
+        std::lock_guard<std::mutex> lock(g_calSession.mutex);
+        g_calSession.frame.reset();
+        g_calSession.error.clear();
+    }
+    g_calSourceName.clear();
+    g_calSourceAddress.clear();
+}
+
+void ClearCalibrationPoints() {
+    g_selectedPixel.reset();
+    g_blackPoint.reset();
+    g_whitePoint.reset();
+    g_pickMode = PickMode::None;
+    g_manualReady = false;
+}
+
+// Keeps the receiver on the selected source while the Calibrate page is shown.
+void SyncCalibrationSource() {
+    if (g_page != Page::Calibrate) return;
+    const NdiSource* source = SelectedSource();
+    if (!source) {
+        if (g_calSession.worker.joinable()) {
+            StopCalibrationReceiver();
+            ClearCalibrationPoints();
+        }
+    } else if (!g_calSession.worker.joinable() || g_calSourceName != source->ndiName ||
+               g_calSourceAddress != source->address) {
+        StopCalibrationReceiver();
+        ClearCalibrationPoints();
+        g_calView = {};
+        g_calSourceName = source->ndiName;
+        g_calSourceAddress = source->address;
+        g_calSession.stop.store(false);
+        try {
+            g_calSession.worker = std::thread(CalibrationReceive, *source, &g_calSession);
+        } catch (const std::exception& error) {
+            std::lock_guard<std::mutex> lock(g_calSession.mutex);
+            g_calSession.error = L"Could not start video: " + Utf8ToWide(error.what());
+        }
+    }
+    if (g_calPreviewControl) InvalidateRect(g_calPreviewControl, nullptr, FALSE);
+    InvalidateChrome();
+}
+
+std::shared_ptr<const grabber::GrayFrame> CurrentCalibrationFrame() {
+    std::lock_guard<std::mutex> lock(g_calSession.mutex);
+    return g_calSession.frame;
+}
+
+std::shared_ptr<const grabber::GrayFrame> FreshCalibrationFrame(
+    std::chrono::milliseconds maxAge = std::chrono::duration_cast<std::chrono::milliseconds>(kFrameFreshness)) {
+    auto frame = CurrentCalibrationFrame();
+    if (frame && std::chrono::steady_clock::now() - frame->received > maxAge) frame.reset();
+    return frame;
+}
+
+std::optional<int> CalibrationValueAt(const std::optional<POINT>& point) {
+    const auto frame = FreshCalibrationFrame();
+    if (!frame || !point || point->x < 0 || point->y < 0 || point->x >= frame->width || point->y >= frame->height) {
+        return std::nullopt;
+    }
+    return grabber::CorrectValue(frame->At(point->x, point->y));
+}
+
+std::optional<POINT> CalibrationPixelAt(POINT point) {
+    const auto frame = FreshCalibrationFrame();
+    if (!frame) return std::nullopt;
+    RECT area{};
+    GetClientRect(g_calPreviewControl, &area);
+    const RECT image = PreviewImageRect(area, frame->width, frame->height, g_calView, kMaxCalibrateZoom);
+    if (image.right <= image.left || point.x < image.left || point.x >= image.right ||
+        point.y < image.top || point.y >= image.bottom) {
+        return std::nullopt;
+    }
+    return POINT{
+        std::clamp(static_cast<int>(static_cast<int64_t>(point.x - image.left) * frame->width /
+                                    (image.right - image.left)), 0, frame->width - 1),
+        std::clamp(static_cast<int>(static_cast<int64_t>(point.y - image.top) * frame->height /
+                                    (image.bottom - image.top)), 0, frame->height - 1)};
+}
+
+bool CalibrationControlsLocked() {
+    return g_deviceBusy && g_deviceLocks;
+}
+
+bool CalibrationReady() {
+    return g_manualReady && g_pickMode == PickMode::None && !g_calibrating && g_grabberConnected &&
+           !CalibrationControlsLocked() && CalibrationValueAt(g_blackPoint) && CalibrationValueAt(g_whitePoint);
+}
+
+std::wstring CalibrationInstruction() {
+    const bool frame = FreshCalibrationFrame() != nullptr;
+    if (g_calibrating) return L"Calibration in progress. Select Cancel calibration to stop.";
+    if (g_pickMode != PickMode::None) {
+        return std::wstring(frame ? L"Click " : L"Waiting for live video, then click ") +
+               (g_pickMode == PickMode::Black ? L"a black pixel in the image." : L"a white pixel in the image.");
+    }
+    if (CalibrationReady()) return L"Both points selected. Select Manual calibration.";
+    if (g_manualReady && !frame) return L"Waiting for live video.";
+    if (g_manualReady && !g_grabberConnected) return L"Connect to the grabber to calibrate.";
+    if (g_manualReady && (!CalibrationValueAt(g_blackPoint) || !CalibrationValueAt(g_whitePoint))) {
+        return L"Select both points inside the current image again.";
+    }
+    if (g_manualReady) return L"Wait for the current operation to finish.";
+    if (g_blackPoint && !g_whitePoint) return L"Select Pick white point.";
+    if (g_whitePoint && !g_blackPoint) return L"Select Pick black point.";
+    if (!g_blackPoint && !g_whitePoint) {
+        return frame ? L"Select Pick black point." : L"Waiting for live video, then select Pick black point.";
+    }
+    return L"Select points to recalibrate, or use Auto calibration.";
+}
+
+std::wstring CalibrationPointsText() {
+    const auto describe = [](const wchar_t* name, const std::optional<POINT>& point) {
+        if (!point) return std::wstring(name) + L": not set";
+        const auto value = CalibrationValueAt(point);
+        return std::wstring(name) + L" (" + std::to_wstring(point->x) + L", " + std::to_wstring(point->y) + L"): " +
+               (value ? std::to_wstring(*value) : std::wstring(L"-"));
+    };
+    return describe(L"Black", g_blackPoint) + L"    " + describe(L"White", g_whitePoint);
+}
+
+std::wstring CalibrationPixelText() {
+    const auto frame = FreshCalibrationFrame();
+    if (!frame || !g_selectedPixel || g_selectedPixel->x >= frame->width || g_selectedPixel->y >= frame->height) {
+        return L"Click the image to measure a pixel.";
+    }
+    const uint8_t raw = frame->At(g_selectedPixel->x, g_selectedPixel->y);
+    return L"Pixel (" + std::to_wstring(g_selectedPixel->x) + L", " + std::to_wstring(g_selectedPixel->y) + L"): " +
+           std::to_wstring(grabber::CorrectValue(raw)) + L" (raw Y: " + std::to_wstring(raw) + L")";
+}
+
+void RefreshCalibrationPage() {
+    if (g_calPreviewControl) InvalidateRect(g_calPreviewControl, nullptr, FALSE);
+    InvalidateChrome();
+}
+
+void CalibrationPick(POINT point) {
+    if (!FreshCalibrationFrame()) return;
+    const auto pixel = CalibrationPixelAt(point);
+    if (g_pickMode == PickMode::None) {
+        g_selectedPixel = pixel;
+    } else if (pixel) {
+        (g_pickMode == PickMode::Black ? g_blackPoint : g_whitePoint) = pixel;
+        g_pickMode = PickMode::None;
+        g_manualReady = g_blackPoint && g_whitePoint;
+    }
+    RefreshCalibrationPage();
+}
+
+void StartPicking(PickMode mode) {
+    g_pickMode = mode;
+    if (g_calPreviewControl) SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+    RefreshCalibrationPage();
+}
+
+void ZoomCalibrationView(double factor, POINT anchor) {
+    const auto frame = FreshCalibrationFrame();
+    if (!frame || !g_calPreviewControl) return;
+    RECT area{};
+    GetClientRect(g_calPreviewControl, &area);
+    const RECT current = PreviewImageRect(area, frame->width, frame->height, g_calView, kMaxCalibrateZoom);
+    if (current.right <= current.left || current.bottom <= current.top) return;
+    const double anchorX = std::clamp(static_cast<double>(anchor.x - current.left) / (current.right - current.left), 0.0, 1.0);
+    const double anchorY = std::clamp(static_cast<double>(anchor.y - current.top) / (current.bottom - current.top), 0.0, 1.0);
+    const RECT fit = FitPreviewImage(area, frame->width, frame->height);
+    PreviewView next = g_calView;
+    next.zoom = std::clamp(g_calView.zoom * factor, 1.0, kMaxCalibrateZoom);
+    const double width = (fit.right - fit.left) * next.zoom;
+    const double height = (fit.bottom - fit.top) * next.zoom;
+    next.panX = anchor.x - anchorX * width - (area.right - width) / 2.0;
+    next.panY = anchor.y - anchorY * height - (area.bottom - height) / 2.0;
+    g_calView = ClampPreviewView(next, area, frame->width, frame->height, kMaxCalibrateZoom);
+    InvalidateRect(g_calPreviewControl, nullptr, FALSE);
+}
+
+void DrawPointMarker(HDC dc, const RECT& image, const grabber::GrayFrame& frame, const std::optional<POINT>& pixel,
+                     COLORREF color, const wchar_t* label, const RECT& area) {
+    if (!pixel || pixel->x >= frame.width || pixel->y >= frame.height) return;
+    const int x = image.left + static_cast<int>(std::lround((pixel->x + 0.5) * (image.right - image.left) / frame.width));
+    const int y = image.top + static_cast<int>(std::lround((pixel->y + 0.5) * (image.bottom - image.top) / frame.height));
+    if (x < area.left - 10 || y < area.top - 10 || x > area.right + 10 || y > area.bottom + 10) return;
+    for (const auto& [pen, width] : {std::pair<COLORREF, int>{kPointOutline, 3}, std::pair<COLORREF, int>{color, 1}}) {
+        const HPEN handle = CreatePen(PS_SOLID, width, pen);
+        const HGDIOBJ old = SelectObject(dc, handle);
+        MoveToEx(dc, x - 8, y, nullptr);
+        LineTo(dc, x + 9, y);
+        MoveToEx(dc, x, y - 8, nullptr);
+        LineTo(dc, x, y + 9);
+        SelectObject(dc, old);
+        DeleteObject(handle);
+    }
+    if (label) DrawTextIn(dc, label, {x + 6, y + 2, x + 40, y + 24}, g_fonts.bold, color, DT_LEFT | DT_TOP | DT_SINGLELINE);
+}
+
+void PaintCalibrationPreview(HDC dc, const RECT& area) {
+    FillColor(dc, area, kVideoBackdropColor);
+    std::wstring error;
+    {
+        std::lock_guard<std::mutex> lock(g_calSession.mutex);
+        error = g_calSession.error;
+    }
+    const auto frame = FreshCalibrationFrame(g_calibrating ? std::chrono::milliseconds(5000)
+                                                           : std::chrono::milliseconds(3000));
+    if (!frame || area.right <= 0 || area.bottom <= 0) {
+        const wchar_t* text = !error.empty() ? error.c_str()
+            : (SelectedSource() ? (g_calSession.worker.joinable() ? L"Waiting for video..." : L"Starting video...")
+                                : L"Select a video source on the Settings page");
+        RECT box = area;
+        DrawTextIn(dc, text, box, g_fonts.normal, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_WORDBREAK);
+        return;
+    }
+    const RECT image = PreviewImageRect(area, frame->width, frame->height, g_calView, kMaxCalibrateZoom);
+    const double scaleX = static_cast<double>(image.right - image.left) / frame->width;
+    const double scaleY = static_cast<double>(image.bottom - image.top) / frame->height;
+    const int srcLeft = std::clamp(static_cast<int>(std::floor((area.left - image.left) / scaleX)), 0, frame->width);
+    const int srcRight = std::clamp(static_cast<int>(std::ceil((area.right - image.left) / scaleX)), 0, frame->width);
+    const int srcTop = std::clamp(static_cast<int>(std::floor((area.top - image.top) / scaleY)), 0, frame->height);
+    const int srcBottom = std::clamp(static_cast<int>(std::ceil((area.bottom - image.top) / scaleY)), 0, frame->height);
+    if (srcRight > srcLeft && srcBottom > srcTop) {
+        struct {
+            BITMAPINFOHEADER header;
+            RGBQUAD palette[256];
+        } bitmap{};
+        bitmap.header.biSize = sizeof(bitmap.header);
+        bitmap.header.biWidth = frame->stride;
+        bitmap.header.biHeight = -frame->height;
+        bitmap.header.biPlanes = 1;
+        bitmap.header.biBitCount = 8;
+        bitmap.header.biCompression = BI_RGB;
+        bitmap.header.biClrUsed = 256;
+        for (int i = 0; i < 256; ++i) {
+            bitmap.palette[i].rgbRed = bitmap.palette[i].rgbGreen = bitmap.palette[i].rgbBlue = static_cast<BYTE>(i);
+        }
+        const int destLeft = image.left + static_cast<int>(std::lround(srcLeft * scaleX));
+        const int destRight = image.left + static_cast<int>(std::lround(srcRight * scaleX));
+        const int destTop = image.top + static_cast<int>(std::lround(srcTop * scaleY));
+        const int destBottom = image.top + static_cast<int>(std::lround(srcBottom * scaleY));
+        SetStretchBltMode(dc, COLORONCOLOR);
+        StretchDIBits(dc, destLeft, destTop, destRight - destLeft, destBottom - destTop,
+                      srcLeft, srcTop, srcRight - srcLeft, srcBottom - srcTop,
+                      frame->pixels.data(), reinterpret_cast<const BITMAPINFO*>(&bitmap), DIB_RGB_COLORS, SRCCOPY);
+    }
+    DrawPointMarker(dc, image, *frame, g_selectedPixel, kSelectedPixelColor, nullptr, area);
+    DrawPointMarker(dc, image, *frame, g_blackPoint, kBlackPointColor, L"B", area);
+    DrawPointMarker(dc, image, *frame, g_whitePoint, kWhitePointColor, L"W", area);
+
+    std::wstring overlay;
+    COLORREF overlayColor = kAmberColor;
+    if (g_calibrating) {
+        overlay = L"Calibrating...";
+    } else if (!g_calOutcome.empty() && GetTickCount64() - g_calOutcomeAt < kOutcomeShownMs) {
+        overlay = g_calOutcome;
+        overlayColor = g_calOutcomeOk ? kGreenColor : kAmberColor;
+    }
+    if (!overlay.empty()) {
+        const int width = TextWidth(g_fonts.title, overlay) + 20;
+        const RECT box{area.left + 12, area.top + 12, area.left + 12 + width, area.top + 12 + 34};
+        FillColor(dc, box, RGB(20, 20, 20));
+        DrawTextIn(dc, overlay, box, g_fonts.title, overlayColor, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
+LRESULT CALLBACK CalibratePreviewProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    const auto pointOf = [&] {
+        return POINT{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+    };
+    switch (message) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_SETCURSOR:
+        if (LOWORD(lParam) == HTCLIENT && g_pickMode != PickMode::None) {
+            SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+            return TRUE;
+        }
+        break;
+    case WM_MOUSEWHEEL: {
+        POINT point{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        ScreenToClient(window, &point);
+        ZoomCalibrationView(GET_WHEEL_DELTA_WPARAM(wParam) > 0 ? kPreviewZoomStep : 1.0 / kPreviewZoomStep, point);
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+        SetFocus(window);
+        SetCapture(window);
+        g_calDragging = true;
+        g_calDragged = false;
+        g_calDragStart = pointOf();
+        g_calDragView = g_calView;
+        return 0;
+    case WM_MOUSEMOVE:
+        if (g_calDragging && g_calView.zoom > 1.0) {
+            const POINT point = pointOf();
+            const int dx = point.x - g_calDragStart.x;
+            const int dy = point.y - g_calDragStart.y;
+            if (!g_calDragged && std::abs(dx) + std::abs(dy) < 5) return 0;
+            g_calDragged = true;
+            if (const auto frame = CurrentCalibrationFrame()) {
+                RECT area{};
+                GetClientRect(window, &area);
+                PreviewView next = g_calDragView;
+                next.panX += dx;
+                next.panY += dy;
+                g_calView = ClampPreviewView(next, area, frame->width, frame->height, kMaxCalibrateZoom);
+                InvalidateRect(window, nullptr, FALSE);
+            }
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (g_calDragging) {
+            g_calDragging = false;
+            if (GetCapture() == window) ReleaseCapture();
+            if (!g_calDragged) CalibrationPick(pointOf());
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        g_calDragging = false;
+        return 0;
+    case WM_LBUTTONDBLCLK:
+        g_calView = {};
+        InvalidateRect(window, nullptr, FALSE);
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        HDC target = BeginPaint(window, &paint);
+        RECT area{};
+        GetClientRect(window, &area);
+        if (area.right > 0 && area.bottom > 0) {
+            HDC dc = CreateCompatibleDC(target);
+            HBITMAP bitmap = CreateCompatibleBitmap(target, area.right, area.bottom);
+            const HGDIOBJ old = SelectObject(dc, bitmap);
+            PaintCalibrationPreview(dc, area);
+            BitBlt(target, 0, 0, area.right, area.bottom, dc, 0, 0, SRCCOPY);
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+            DeleteDC(dc);
+        }
+        EndPaint(window, &paint);
+        return 0;
+    }
+    default:
+        break;
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+// --- Brightness and contrast values.
+
+bool CalibrationLiveEnabled() {
+    return SendMessageW(GetDlgItem(g_window, kCalLiveControl), BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
+
+void QueueLiveApply() {
+    if (g_updatingCal || !g_grabberConnected || g_calibrating || !CalibrationLiveEnabled()) return;
+    SetTimer(g_window, kLiveApplyTimer, 250, nullptr);
+}
+
+void ShowPendingStatus() {
+    if (!g_grabberConnected || CalibrationLiveEnabled()) return;
+    SetStatus(g_calBrightness != g_lastBrightness || g_calContrast != g_lastContrast
+                  ? L"Pending changes. Select Apply to grabber and confirm."
+                  : L"Values match the last settings read from the grabber.");
+}
+
+// Writes the values into the edit boxes and sliders without triggering a live apply.
+void SetCalibrationControls(int brightness, int contrast) {
+    g_updatingCal = true;
+    g_calBrightness = brightness;
+    g_calContrast = contrast;
+    if (ControlText(g_calBrightnessEdit) != std::to_wstring(brightness)) {
+        SetWindowTextW(g_calBrightnessEdit, std::to_wstring(brightness).c_str());
+    }
+    if (ControlText(g_calContrastEdit) != std::to_wstring(contrast)) {
+        SetWindowTextW(g_calContrastEdit, std::to_wstring(contrast).c_str());
+    }
+    SliderSet(g_calBrightnessSlider, brightness, false);
+    SliderSet(g_calContrastSlider, contrast, false);
+    g_updatingCal = false;
+}
+
+// A value changed by the user: from the edit box, the slider or a button.
+void ChangeCalibrationValue(bool isBrightness, int value, HWND source) {
+    const int low = isBrightness ? grabber::kMinBrightness : grabber::kMinContrast;
+    const int high = isBrightness ? grabber::kMaxBrightness : grabber::kMaxContrast;
+    value = std::clamp(value, low, high);
+    int& target = isBrightness ? g_calBrightness : g_calContrast;
+    const HWND edit = isBrightness ? g_calBrightnessEdit : g_calContrastEdit;
+    const HWND slider = isBrightness ? g_calBrightnessSlider : g_calContrastSlider;
+    if (target == value && source != nullptr) return;
+    target = value;
+    g_updatingCal = true;
+    if (source != edit) SetWindowTextW(edit, std::to_wstring(value).c_str());
+    if (source != slider) SliderSet(slider, value, false);
+    g_updatingCal = false;
+    ShowPendingStatus();
+    QueueLiveApply();
+    InvalidateChrome();
+}
+
+void ShowGrabberSettings(const grabber::VideoSettings& settings) {
+    g_lastBrightness = settings.brightness;
+    g_lastContrast = settings.contrast;
+    SetCalibrationControls(settings.brightness, settings.contrast);
+}
+
+// --- Grabber operations run on a worker thread; the result comes back as kDeviceMessage.
+
+template <class Body>
+DeviceResult RunDeviceOperation(DeviceOp op, Body body) {
+    DeviceResult result;
+    result.op = op;
+    try {
+        body(result);
+        result.ok = true;
+    } catch (const grabber::Cancelled&) {
+        result.cancelled = true;
+    } catch (const grabber::CalibrationError& error) {
+        result.message = Utf8ToWide(error.what());
+    } catch (const std::exception& error) {
+        result.lost = true;
+        result.message = Utf8ToWide(error.what());
+    }
+    return result;
+}
+
+void StartDeviceJob(bool lockControls, std::function<DeviceResult()> job) {
+    if (g_deviceThread.joinable()) g_deviceThread.join();
+    g_deviceBusy = true;
+    g_deviceLocks = lockControls;
+    const HWND window = g_window;
+    try {
+        g_deviceThread = std::thread([window, job = std::move(job)] {
+            auto* result = new DeviceResult(job());
+            if (!PostMessageW(window, kDeviceMessage, 0, reinterpret_cast<LPARAM>(result))) delete result;
+        });
+    } catch (const std::exception&) {
+        g_deviceBusy = false;
+        g_deviceLocks = false;
+        SetStatus(L"Could not start the grabber operation.");
+    }
+    UpdateCalibrationControls();
+}
+
+void ConnectGrabber() {
+    if (g_deviceBusy) return;
+    std::wstring address = g_ndiSettings.deviceIp;
+    const std::wstring user = TrimText(ControlText(g_grabberUserControl));
+    const std::wstring password = ControlText(g_grabberPasswordControl);
+    if (address.empty()) {
+        SetStatus(L"Enter the NDI device IP on the Settings page.");
+        return;
+    }
+    if (user.empty()) {
+        SetStatus(L"Enter the grabber user name.");
+        return;
+    }
+    if (password.empty()) {
+        SetStatus(L"Enter the grabber password.");
+        return;
+    }
+    g_grabberConnected = false;
+    g_connectAttempted = true;
+    g_calOutcome.clear();
+    SetStatus(L"Connecting to the grabber...");
+    StartDeviceJob(true, [address, user, password] {
+        return RunDeviceOperation(DeviceOp::Connect, [&](DeviceResult& result) {
+            result.settings = g_grabber.Connect(address, password, user);
+        });
+    });
+}
+
+void ApplyGrabber(bool live) {
+    if (g_deviceBusy || !g_grabberConnected) return;
+    if (!live && MessageBoxW(g_window, L"Apply these settings to the connected grabber now?",
+                             L"Confirm device change", MB_YESNO | MB_ICONWARNING) != IDYES) {
+        return;
+    }
+    const int brightness = g_calBrightness;
+    const int contrast = g_calContrast;
+    StartDeviceJob(!live, [brightness, contrast, live] {
+        return RunDeviceOperation(DeviceOp::Apply, [&](DeviceResult& result) {
+            result.live = live;
+            result.settings = g_grabber.Apply(brightness, contrast);
+        });
+    });
+}
+
+void FinishCalibration(const std::wstring& outcome, bool succeeded) {
+    g_calOutcome = outcome;
+    g_calOutcomeOk = succeeded;
+    g_calOutcomeAt = GetTickCount64();
+}
+
+std::wstring BrightnessContrastText(const grabber::VideoSettings& settings) {
+    return L"brightness " + std::to_wstring(settings.brightness) + L", contrast " + std::to_wstring(settings.contrast);
+}
+
+void OnDeviceResult(const DeviceResult& result) {
+    if (g_deviceThread.joinable()) g_deviceThread.join();
+    g_deviceBusy = false;
+    g_deviceLocks = false;
+    switch (result.op) {
+    case DeviceOp::Connect:
+        g_grabberConnected = result.ok;
+        if (result.ok) {
+            ShowGrabberSettings(result.settings);
+            SetStatus(L"Connected. Settings read from grabber.");
+        } else {
+            SetStatus(L"Connection failed: " + result.message);
+        }
+        break;
+    case DeviceOp::Apply:
+        if (result.ok && result.live) {
+            SetStatus(L"Live: applied " + BrightnessContrastText(result.settings) + L".");
+            if (g_calBrightness != result.settings.brightness || g_calContrast != result.settings.contrast) {
+                QueueLiveApply();
+            }
+        } else if (result.ok) {
+            ShowGrabberSettings(result.settings);
+            SetStatus(L"Settings applied and read back from grabber.");
+        } else {
+            g_grabberConnected = false;
+            SetStatus(std::wstring(result.live ? L"Live apply failed" : L"Apply failed") +
+                      L"; device state is unknown. Reconnect and read settings: " + result.message);
+        }
+        break;
+    case DeviceOp::Calibrate:
+        g_calibrating = false;
+        g_calCancel.store(false);
+        if (result.cancelled) {
+            FinishCalibration(L"CALIBRATION CANCELLED", false);
+            SetStatus(L"Calibration cancelled. The grabber keeps " + BrightnessContrastText(result.settings) +
+                      L"; use Revert to restore.");
+        } else if (result.ok) {
+            FinishCalibration(result.finished ? L"CALIBRATION FINISHED" : L"CALIBRATION INCOMPLETE", result.finished);
+            const std::wstring readings = L"black = " + std::to_wstring(result.last.black) +
+                                          L", white = " + std::to_wstring(result.last.white) + L".";
+            SetStatus(result.finished
+                ? L"Calibration finished: " + BrightnessContrastText(result.settings) + L". " + readings
+                : L"Calibration stopped at " + BrightnessContrastText(result.settings) + L": " + readings +
+                  L" The two targets may not be reachable together; try other points.");
+        } else {
+            if (result.lost) g_grabberConnected = false;
+            FinishCalibration(L"CALIBRATION FAILED", false);
+            SetStatus(L"Calibration failed (grabber at " + BrightnessContrastText(result.settings) + L"): " +
+                      result.message);
+        }
+        SetCalibrationControls(result.settings.brightness, result.settings.contrast);
+        break;
+    }
+    UpdateCalibrationControls();
+    RefreshCalibrationPage();
+}
+
+// Median of three fresh readings, taken from frames that arrived after the grabber settled.
+grabber::Measurement MeasureFresh(POINT black, POINT white, std::chrono::steady_clock::time_point notBefore) {
+    std::vector<int> blacks;
+    std::vector<int> whites;
+    auto lastSeen = std::chrono::steady_clock::time_point{};
+    const auto deadline = notBefore + std::chrono::seconds(5);
+    while (blacks.size() < 3) {
+        if (g_calCancel.load()) throw grabber::Cancelled();
+        if (std::chrono::steady_clock::now() > deadline) {
+            throw grabber::CalibrationError("No fresh video frames arrived; check the video source.");
+        }
+        const auto frame = CurrentCalibrationFrame();
+        if (frame && frame->received >= notBefore && frame->received != lastSeen) {
+            if (black.x >= frame->width || black.y >= frame->height || white.x >= frame->width ||
+                white.y >= frame->height) {
+                throw grabber::CalibrationError("No fresh video frames arrived; the picked points are outside the image.");
+            }
+            lastSeen = frame->received;
+            blacks.push_back(grabber::CorrectValue(frame->At(black.x, black.y)));
+            whites.push_back(grabber::CorrectValue(frame->At(white.x, white.y)));
+        }
+        Sleep(30);
+    }
+    std::sort(blacks.begin(), blacks.end());
+    std::sort(whites.begin(), whites.end());
+    return {blacks[1], whites[1]};
+}
+
+constexpr int kSettleMilliseconds = 700;
+
+void StartCalibration() {
+    if (g_calibrating) {
+        g_calCancel.store(true);
+        SetStatus(L"Cancelling calibration...");
+        return;
+    }
+    if (g_deviceBusy) return;
+    if (!g_grabberConnected) {
+        SetStatus(L"Connect to the grabber first.");
+        return;
+    }
+    if (!g_blackPoint || !g_whitePoint) {
+        SetStatus(L"Pick both a black point and a white point on the image first.");
+        return;
+    }
+    const POINT black = *g_blackPoint;
+    const POINT white = *g_whitePoint;
+    const auto frame = FreshCalibrationFrame(std::chrono::milliseconds(1500));
+    if (!frame || black.x >= frame->width || black.y >= frame->height || white.x >= frame->width ||
+        white.y >= frame->height) {
+        SetStatus(L"Start live video from the grabber and pick points inside the image first.");
+        return;
+    }
+    if (MessageBoxW(g_window, L"Calibration changes the grabber's brightness and contrast repeatedly "
+                              L"and the video will change during the process. Continue?",
+                    L"Confirm calibration", MB_YESNO | MB_ICONWARNING) != IDYES) {
+        return;
+    }
+    KillTimer(g_window, kLiveApplyTimer);
+    g_calibrating = true;
+    g_calCancel.store(false);
+    g_manualReady = false;
+    g_pickMode = PickMode::None;
+    g_calOutcome.clear();
+    const grabber::VideoSettings start{g_calBrightness, g_calContrast};
+    StartDeviceJob(true, [black, white, start] {
+        return RunDeviceOperation(DeviceOp::Calibrate, [&](DeviceResult& result) {
+            result.settings = start;
+            grabber::CalibrationState state{start.brightness, start.contrast};
+            const auto apply = [&](int brightness, int contrast) {
+                if (g_calCancel.load()) throw grabber::Cancelled();
+                g_grabber.Apply(brightness, contrast);
+                result.settings = {brightness, contrast};
+                PostMessageW(g_window, kCalibrationValuesMessage, static_cast<WPARAM>(brightness + 1000),
+                             static_cast<LPARAM>(contrast));
+            };
+            const auto measure = [&] {
+                return MeasureFresh(black, white, std::chrono::steady_clock::now() +
+                                                  std::chrono::milliseconds(kSettleMilliseconds));
+            };
+            const auto progress = [&](int round, bool blackPoint) {
+                PostStatus(L"Calibrating, round " + std::to_wstring(round) +
+                           (blackPoint ? L": black point..." : L": white point..."));
+            };
+            try {
+                const auto outcome = grabber::RunCalibration(state, apply, measure, progress);
+                result.finished = outcome.finished;
+                result.last = outcome.last;
+            } catch (...) {
+                result.settings = {state.brightness, state.contrast};
+                throw;
+            }
+        });
+    });
+    RefreshCalibrationPage();
+}
+
+void StartAutoCalibration() {
+    if (g_calibrating || g_deviceBusy) return;
+    const auto frame = FreshCalibrationFrame(std::chrono::milliseconds(1500));
+    if (!frame) {
+        SetStatus(L"Start live video from the grabber first.");
+        return;
+    }
+    const auto points = grabber::FindAutoPoints(*frame);
+    if (!points) {
+        SetStatus(L"Auto calibration: no flat area found in the image.");
+        return;
+    }
+    g_pickMode = PickMode::None;
+    g_manualReady = false;
+    g_blackPoint = POINT{points->first.x, points->first.y};
+    g_whitePoint = POINT{points->second.x, points->second.y};
+    RefreshCalibrationPage();
+    SetStatus(L"Auto calibration: darkest area at (" + std::to_wstring(points->first.x) + L", " +
+              std::to_wstring(points->first.y) + L"), brightest at (" + std::to_wstring(points->second.x) + L", " +
+              std::to_wstring(points->second.y) + L").");
+    StartCalibration();
+}
+
+void SaveCalibrationFrame() {
+    const auto frame = FreshCalibrationFrame();
+    if (!frame) {
+        SetStatus(L"No live frame to save. Start live video first.");
+        return;
+    }
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    wchar_t file[MAX_PATH]{};
+    swprintf_s(file, L"frame_%04u%02u%02u_%02u%02u%02u.bmp", static_cast<unsigned>(now.wYear),
+               static_cast<unsigned>(now.wMonth), static_cast<unsigned>(now.wDay), static_cast<unsigned>(now.wHour),
+               static_cast<unsigned>(now.wMinute), static_cast<unsigned>(now.wSecond));
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = g_window;
+    dialog.lpstrFilter = L"Bitmap (*.bmp)\0*.bmp\0";
+    dialog.lpstrFile = file;
+    dialog.nMaxFile = MAX_PATH;
+    dialog.lpstrDefExt = L"bmp";
+    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&dialog)) return;
+    const std::vector<uint8_t> bitmap = grabber::EncodeBmp8(*frame);
+    HANDLE handle = CreateFileW(file, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD written = 0;
+    const bool saved = handle != INVALID_HANDLE_VALUE &&
+        WriteFile(handle, bitmap.data(), static_cast<DWORD>(bitmap.size()), &written, nullptr) &&
+        written == bitmap.size();
+    if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+    SetStatus(saved ? L"Saved 8-bit monochrome BMP (" + std::to_wstring(frame->width) + L" x " +
+                          std::to_wstring(frame->height) + L"): " + file
+                    : std::wstring(L"Saving failed: ") + file);
+}
+
+// The grabber login changed, so the session is no longer valid for the new user or password.
+void GrabberLoginChanged() {
+    g_connectAttempted = false;
+    g_calOutcome.clear();
+    if (!g_grabberConnected) return;
+    g_grabberConnected = false;
+    SetStatus(L"Grabber user or password changed. Connect again.");
+    UpdateCalibrationControls();
+    RefreshCalibrationPage();
+}
+
+void OnCalibrationEdit(HWND control, int code) {
+    if (control == g_grabberUserControl || control == g_grabberPasswordControl) {
+        if (code == EN_CHANGE) GrabberLoginChanged();
+        return;
+    }
+    const bool brightness = control == g_calBrightnessEdit;
+    if (!brightness && control != g_calContrastEdit) return;
+    if (code == EN_CHANGE && !g_updatingCal) {
+        if (const auto value = grabber::ParseInt(WideToUtf8(TrimText(ControlText(control))))) {
+            ChangeCalibrationValue(brightness, *value, control);
+        }
+    } else if (code == EN_KILLFOCUS) {
+        const int value = brightness ? g_calBrightness : g_calContrast;
+        if (ControlText(control) != std::to_wstring(value)) {
+            g_updatingCal = true;
+            SetWindowTextW(control, std::to_wstring(value).c_str());
+            g_updatingCal = false;
+        }
+    }
+}
+
+// Buttons and sliders of the Calibrate page and the grabber login. Returns true when handled.
+bool HandleCalibrationCommand(int id, int code, HWND control) {
+    switch (id) {
+    case kGrabberConnectControl: ConnectGrabber(); return true;
+    case kCalBrightnessSlider:
+    case kCalContrastSlider:
+        if (code == static_cast<int>(kSliderChanged)) {
+            ChangeCalibrationValue(id == kCalBrightnessSlider, SliderValue(control), control);
+        }
+        return true;
+    case kCalBrightnessMinus: ChangeCalibrationValue(true, g_calBrightness - 1, nullptr); return true;
+    case kCalBrightnessPlus: ChangeCalibrationValue(true, g_calBrightness + 1, nullptr); return true;
+    case kCalContrastMinus: ChangeCalibrationValue(false, g_calContrast - 1, nullptr); return true;
+    case kCalContrastPlus: ChangeCalibrationValue(false, g_calContrast + 1, nullptr); return true;
+    case kCalBrightnessRevert: ChangeCalibrationValue(true, g_lastBrightness, nullptr); return true;
+    case kCalContrastRevert: ChangeCalibrationValue(false, g_lastContrast, nullptr); return true;
+    case kCalLiveControl:
+        SendMessageW(control, BM_SETCHECK, CalibrationLiveEnabled() ? BST_UNCHECKED : BST_CHECKED, 0);
+        ShowPendingStatus();
+        QueueLiveApply();
+        InvalidateChrome();
+        return true;
+    case kCalResetControl:
+        ChangeCalibrationValue(true, grabber::kDefaultBrightness, nullptr);
+        ChangeCalibrationValue(false, grabber::kDefaultContrast, nullptr);
+        return true;
+    case kCalPickBlackControl: StartPicking(PickMode::Black); return true;
+    case kCalPickWhiteControl: StartPicking(PickMode::White); return true;
+    case kCalManualControl: StartCalibration(); return true;
+    case kCalAutoControl: StartAutoCalibration(); return true;
+    case kCalApplyControl: ApplyGrabber(false); return true;
+    case kCalSaveControl: SaveCalibrationFrame(); return true;
+    default: return false;
+    }
+}
+
+// Buttons that repeat when clicked quickly instead of ignoring the second click.
+bool RepeatsOnDoubleClick(int id) {
+    return id == kZoomInPreviewControl || id == kZoomOutPreviewControl || id == kCalBrightnessMinus ||
+           id == kCalBrightnessPlus || id == kCalContrastMinus || id == kCalContrastPlus;
+}
+
+void UpdateCalibrationControls() {
+    if (!g_controlsReady || !g_window) return;
+    const bool locked = CalibrationControlsLocked();
+    const bool values = g_grabberConnected && !locked;
+    const auto enable = [](HWND control, bool on) {
+        if (control && (IsWindowEnabled(control) != FALSE) != on) EnableWindow(control, on);
+    };
+    const auto item = [](int id) { return GetDlgItem(g_window, id); };
+    for (const HWND control : {g_calBrightnessEdit, g_calContrastEdit, g_calBrightnessSlider, g_calContrastSlider,
+                               item(kCalBrightnessMinus), item(kCalBrightnessPlus), item(kCalContrastMinus),
+                               item(kCalContrastPlus), item(kCalBrightnessRevert), item(kCalContrastRevert),
+                               item(kCalResetControl), item(kCalApplyControl)}) {
+        enable(control, values);
+    }
+    enable(item(kCalLiveControl), !locked);
+    enable(item(kCalPickBlackControl), !locked);
+    enable(item(kCalPickWhiteControl), !locked);
+    enable(item(kCalManualControl), g_grabberConnected && (!locked || g_calibrating));
+    enable(item(kCalAutoControl), values);
+    enable(item(kGrabberConnectControl), !locked);
+    const wchar_t* manual = g_calibrating ? L"Cancel calibration" : L"Manual calibration";
+    if (ControlText(item(kCalManualControl)) != manual) SetWindowTextW(item(kCalManualControl), manual);
+    InvalidateChrome();
+}
+
+void EnterCalibratePage() {
+    SyncCalibrationSource();
+    if (!g_grabberConnected && !g_connectAttempted && !g_deviceBusy) ConnectGrabber();
+    UpdateCalibrationControls();
+}
+
+void LeaveCalibratePage() {
+    g_pickMode = PickMode::None;
+    StopCalibrationReceiver();
+}
+
+// Stops the grabber thread and the video receiver when the application closes.
+void ShutDownCalibration() {
+    g_calCancel.store(true);
+    if (g_deviceThread.joinable()) g_deviceThread.join();
+    StopCalibrationReceiver();
+}
+
+// Called every 250 ms while the Calibrate page is shown: repaints when video arrives or goes stale.
+void TickCalibrationPage() {
+    static const grabber::GrayFrame* lastFrame = nullptr;
+    static bool lastFresh = false;
+    const auto frame = CurrentCalibrationFrame();
+    const bool fresh = FreshCalibrationFrame() != nullptr;
+    const bool overlay = g_calibrating || (!g_calOutcome.empty() && GetTickCount64() - g_calOutcomeAt < kOutcomeShownMs + 300);
+    if (frame.get() != lastFrame || fresh != lastFresh || overlay) {
+        lastFrame = frame.get();
+        lastFresh = fresh;
+        InvalidateRect(g_calPreviewControl, nullptr, FALSE);
+        InvalidateRect(g_window, &g_layout.histogram, FALSE);
+        InvalidateRect(g_window, &g_layout.calInstruction, FALSE);
+        InvalidateRect(g_window, &g_layout.calPoints, FALSE);
+        InvalidateRect(g_window, &g_layout.calHint, FALSE);
+    }
+}
+
+bool OtherSegmentOpen(int group) {
+    return group == kSegmentFormat ? g_otherFormatsOpen : group == kSegmentFrameRate && g_otherFpsOpen;
+}
+
+// A choice is listed when it is the default, the "Other" button is open, or it is the active choice.
+bool SegmentListed(int group, int index) {
+    if (index == kOtherSegment) return true;
+    if (group == kSegmentFormat) {
+        return index == kFormatLagarith || g_otherFormatsOpen ||
+               SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0) != kFormatLagarith;
+    }
+    if (group == kSegmentFrameRate) {
+        return index == kDefaultFrameRate || g_otherFpsOpen ||
+               SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) != kDefaultFrameRate;
+    }
+    return true;
+}
+
 bool SegmentSelected(int group, int index) {
+    if (index == kOtherSegment) return false;
     switch (group) {
     case kSegmentFormat: return SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0) == index;
     case kSegmentBitrate:
@@ -3190,6 +4678,17 @@ bool SegmentSelected(int group, int index) {
 }
 
 void SelectSegment(int group, int index) {
+    if (index == kOtherSegment) {
+        const bool format = group == kSegmentFormat;
+        bool& open = format ? g_otherFormatsOpen : g_otherFpsOpen;
+        open = !open;
+        if (open) SetStatus(L"Unsupported for mode detection.");
+        if (g_window) {
+            LayoutControls(g_window);
+            InvalidateChrome();
+        }
+        return;
+    }
     switch (group) {
     case kSegmentFormat:
         SendMessageW(g_formatControl, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
@@ -3231,7 +4730,7 @@ void SelectSegment(int group, int index) {
 }
 
 bool PageLocked(Page page) {
-    return g_recording && page == Page::Settings;
+    return g_recording && page != Page::Record;
 }
 
 void CancelMaskDrawing() {
@@ -3245,10 +4744,17 @@ void CancelMaskDrawing() {
 
 void SetPage(Page page) {
     if (PageLocked(page)) return;
+    if (g_calibrating && page != Page::Calibrate) {
+        SetStatus(L"Cancel the calibration before leaving the Calibrate page.");
+        return;
+    }
     if (page != Page::Settings) CancelMaskDrawing();
+    const Page previous = g_page;
     g_page = page;
+    if (previous == Page::Calibrate && page != Page::Calibrate) LeaveCalibratePage();
     if (page == Page::Settings) RefreshLagarithOptions();
     LayoutControls(g_window);
+    if (page == Page::Calibrate && previous != Page::Calibrate) EnterCalibratePage();
     for (HWND rail : g_railControls) InvalidateRect(rail, nullptr, FALSE);
     InvalidateChrome();
 }
@@ -3263,8 +4769,10 @@ void EnableRecordingControls(bool enabled) {
     }
     for (HWND segment : g_segmentControls) EnableWindow(segment, enabled);
     EnableWindow(g_railControls[static_cast<size_t>(Page::Settings)], enabled);
+    EnableWindow(g_railControls[static_cast<size_t>(Page::Calibrate)], enabled);
     if (PageLocked(g_page)) {
         CancelMaskDrawing();
+        if (g_page == Page::Calibrate) LeaveCalibratePage();
         g_page = Page::Record;
         LayoutControls(g_window);
     }
@@ -3423,7 +4931,7 @@ void CreateControls(HWND window) {
     // Hidden selections: the option buttons and the source list read and write these.
     g_sourceControl = CreateStateCombo(window, kSourceControl, CBS_DROPDOWNLIST, {}, -1);
     g_formatControl = CreateStateCombo(window, kFormatControl, CBS_DROPDOWNLIST,
-        {L"MP4 (H.264)", L"AVI (uncompressed)", L"MP4 (H.265/HEVC)", L"AVI (compressed Lagarith)"}, kDefaultFormat);
+        {L"MP4 (H.264)", L"AVI (uncompressed)", L"AVI (compressed Lagarith)"}, kDefaultFormat);
     g_bitrateControl = CreateStateCombo(window, kBitrateControl, CBS_DROPDOWN | CBS_AUTOHSCROLL,
         {kAutoBitrateLabel, kBitratePresets[0].label, kBitratePresets[1].label, kBitratePresets[2].label,
          kBitratePresets[3].label}, kDefaultBitrate);
@@ -3432,7 +4940,7 @@ void CreateControls(HWND window) {
     g_colorControl = CreateStateCombo(window, kColorControl, CBS_DROPDOWNLIST,
         {L"Source color", L"Monochrome 8-bit (green channel)"}, kDefaultColor);
 
-    const wchar_t* const railLabels[] = {L"Record", L"Settings"};
+    const wchar_t* const railLabels[] = {L"Record", L"Calibrate", L"Settings"};
     for (int i = 0; i < kRailPages; ++i) {
         g_railControls[static_cast<size_t>(i)] = CreateUiButton(
             window, railLabels[i], kRailControl + i, ButtonKind::Rail, kRailColor, false, 0, i);
@@ -3457,7 +4965,7 @@ void CreateControls(HWND window) {
     CreateUiButton(window, L"Use default groups", kDefaultGroupsControl, ButtonKind::Ghost, kCardColor);
     g_sourceListControl = CreateUiButton(window, L"", kSourceListControl, ButtonKind::SourcePicker, kCardColor);
     CreateUiButton(window, L"Refresh", kRefreshControl, ButtonKind::Normal, kCardColor);
-    CreateUiButton(window, L"Device web page", kDevicePageControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"NDI web setting", kDevicePageControl, ButtonKind::Normal, kCardColor);
     g_streamInfoControl = CreateUiStatic(window, L"Video: unavailable", kStreamInfoControl, g_fonts.normal,
                                          kCardColor, SS_LEFT | SS_ENDELLIPSIS);
     g_addressInfoControl = CreateUiStatic(window, L"Source IP: unavailable", kAddressInfoControl, g_fonts.normal,
@@ -3466,10 +4974,11 @@ void CreateControls(HWND window) {
     // Output page
     g_pathControl = CreateUiEdit(window, (GenerateRecordingFileName() + L".avi").c_str(), kPathControl, 0);
     CreateUiButton(window, L"Browse...", kBrowseControl, ButtonKind::Normal, kCardColor);
-    CreateUiButton(window, L"Open folder", kOpenFolderControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Recording folder", kOpenFolderControl, ButtonKind::Normal, kWindowColor);
     CreateSegments(window, kSegmentFormat, {{L"AVI (compressed Lagarith)", kFormatLagarith},
                                             {L"AVI (uncompressed)", kFormatAvi},
-                                            {L"H.264", 0}, {L"HEVC", kFormatHevc}});
+                                            {L"MP4", 0},
+                                            {L"Other formats", kOtherSegment}});
     CreateSegments(window, kSegmentBitrate, {{L"Auto", 0}, {L"4", 1}, {L"8", 2}, {L"16", 3}, {L"40", 4},
                                              {L"Custom", kBitratePresetCount}});
     g_customBitrateControl = CreateUiEdit(window, L"", kCustomBitrateControl, 4);
@@ -3480,8 +4989,9 @@ void CreateControls(HWND window) {
     SendMessageW(g_variableBitrateControl, BM_SETCHECK, kDefaultVariableBitrate ? BST_CHECKED : BST_UNCHECKED, 0);
     g_codecSettingsControl = CreateUiButton(window, L"Codec settings...", kCodecSettingsControl,
                                             ButtonKind::Normal, kCardColor);
-    CreateSegments(window, kSegmentFrameRate, {{L"Source", 0}, {L"30", 1}, {L"15", 2}, {L"7.5", 3},
-                                               {L"Custom", kCustomFrameRate}});
+    CreateSegments(window, kSegmentFrameRate, {{L"15", 2}, {L"Source", 0}, {L"30", 1}, {L"7.5", 3},
+                                               {L"Custom", kCustomFrameRate},
+                                               {L"Other FPS", kOtherSegment}});
     g_customFrameRateControl = CreateUiEdit(window, kDefaultCustomFrameRate, kCustomFrameRateControl, 16);
     CreateSegments(window, kSegmentColor, {{L"Source", 0}, {L"Monochrome", kColorMonochrome}});
     CreateUiButton(window, L"Default settings", kDefaultSettingsControl, ButtonKind::Ghost, kWindowColor);
@@ -3494,18 +5004,60 @@ void CreateControls(HWND window) {
     CreateUiButton(window, L"+", kZoomInPreviewControl, ButtonKind::Normal, kCardColor);
     CreateUiButton(window, L"Fit", kZoomFitPreviewControl, ButtonKind::Normal, kCardColor);
 
+    // Grabber login on the Calibrate page
+    g_grabberUserControl = CreateUiEdit(window, L"Admin", kGrabberUserControl, 64);
+    g_grabberPasswordControl = CreateUiEdit(window, L"Admin", kGrabberPasswordControl, 64);
+    SendMessageW(g_grabberPasswordControl, EM_SETPASSWORDCHAR, 0x25CF, 0);
+    CreateUiButton(window, L"Connect", kGrabberConnectControl, ButtonKind::Accent, kCardColor);
+
+    // Calibrate page
+    g_calPreviewControl = CreateWindowExW(0, kCalibratePreviewClass, L"", WS_CHILD, 0, 0, 0, 0, window, nullptr,
+                                          GetModuleHandleW(nullptr), nullptr);
+    g_pageControls.push_back(g_calPreviewControl);
+    g_calBrightnessEdit = CreateUiEdit(window, L"0", kCalBrightnessEdit, 4);
+    g_calContrastEdit = CreateUiEdit(window, L"100", kCalContrastEdit, 3);
+    g_calBrightnessSlider = CreateSlider(window, kCalBrightnessSlider, grabber::kMinBrightness,
+                                         grabber::kMaxBrightness, grabber::kDefaultBrightness);
+    g_calContrastSlider = CreateSlider(window, kCalContrastSlider, grabber::kMinContrast,
+                                       grabber::kMaxContrast, grabber::kDefaultContrast);
+    CreateUiButton(window, L"-", kCalBrightnessMinus, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"+", kCalBrightnessPlus, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"-", kCalContrastMinus, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"+", kCalContrastPlus, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Revert", kCalBrightnessRevert, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Revert", kCalContrastRevert, ButtonKind::Normal, kCardColor);
+    const HWND live = CreateUiButton(window, L"Apply changes live", kCalLiveControl, ButtonKind::Check, kCardColor);
+    SetWindowLongPtrW(live, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CheckProcedure));
+    SendMessageW(live, BM_SETCHECK, BST_CHECKED, 0);
+    CreateUiButton(window, L"Reset to defaults", kCalResetControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Pick black point", kCalPickBlackControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Pick white point", kCalPickWhiteControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Manual calibration", kCalManualControl, ButtonKind::Accent, kCardColor);
+    CreateUiButton(window, L"Auto calibration", kCalAutoControl, ButtonKind::Accent, kCardColor);
+    CreateUiButton(window, L"Apply to grabber", kCalApplyControl, ButtonKind::Accent, kCardColor);
+    CreateUiButton(window, L"Save frame (BMP)", kCalSaveControl, ButtonKind::Normal, kCardColor);
+
     g_controlsReady = true;
     UpdatePathExtension();
     UpdateCompressionControls();
     UpdateFrameRateControls();
     RefreshLagarithOptions();
     UpdatePrivacyMaskControls();
+    UpdateCalibrationControls();
 }
 
 int SideWidth(int available) {
     if (g_sideCollapsed) return 0;
     const int maximum = std::max(kMinSideWidth, std::min(kMaxSideWidth, available - 360));
     return std::clamp(g_sideWidth, kMinSideWidth, maximum);
+}
+
+// Moves a control without copying its old pixels to the new spot, then repaints it. The default
+// copy leaves stale pieces of owner-drawn buttons, sliders and edit boxes behind when the window
+// is resized.
+void MoveControl(HWND control, int x, int y, int width, int height) {
+    SetWindowPos(control, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    InvalidateRect(control, nullptr, FALSE);
 }
 
 void LayoutControls(HWND window) {
@@ -3525,7 +5077,7 @@ void LayoutControls(HWND window) {
 
     std::vector<HWND> visible;
     const auto place = [&](HWND control, RECT rect) {
-        MoveWindow(control, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, TRUE);
+        MoveControl(control, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
         visible.push_back(control);
     };
     const auto button = [&](int id, RECT rect) { place(GetDlgItem(window, id), rect); };
@@ -3549,7 +5101,10 @@ void LayoutControls(HWND window) {
         label(subtitle, {left + width + 16, 78, right, 104}, g_fonts.note, kMutedColor);
     };
     const auto segments = [&](int group, RECT rect) {
-        const auto& items = g_segments[static_cast<size_t>(group)];
+        std::vector<HWND> items;
+        for (HWND item : g_segments[static_cast<size_t>(group)]) {
+            if (SegmentListed(group, (GetDlgCtrlID(item) - kSegmentControl) % 10)) items.push_back(item);
+        }
         const int count = static_cast<int>(items.size());
         for (int i = 0; i < count; ++i) {
             const int x0 = rect.left + (rect.right - rect.left) * i / count;
@@ -3559,13 +5114,13 @@ void LayoutControls(HWND window) {
     };
 
     for (int i = 0; i < kRailPages; ++i) {
-        MoveWindow(g_railControls[static_cast<size_t>(i)], (kRailWidth - kRailButtonWidth) / 2,
-                   8 + i * (kRailButtonHeight + 6), kRailButtonWidth, kRailButtonHeight, TRUE);
+        MoveControl(g_railControls[static_cast<size_t>(i)], (kRailWidth - kRailButtonWidth) / 2,
+                    8 + i * (kRailButtonHeight + 6), kRailButtonWidth, kRailButtonHeight);
     }
-    MoveWindow(g_railControls[kRailPages], (kRailWidth - kRailButtonWidth) / 2,
-               client.bottom - kRailButtonHeight - 8, kRailButtonWidth, kRailButtonHeight, TRUE);
-    MoveWindow(g_statusControl, layout.status.left + kMargin + 26, layout.status.top + 7,
-               layout.status.right - layout.status.left - 2 * kMargin - 26, kStatusHeight - 12, TRUE);
+    MoveControl(g_railControls[kRailPages], (kRailWidth - kRailButtonWidth) / 2,
+                client.bottom - kRailButtonHeight - 8, kRailButtonWidth, kRailButtonHeight);
+    MoveControl(g_statusControl, layout.status.left + kMargin + 26, layout.status.top + 7,
+                layout.status.right - layout.status.left - 2 * kMargin - 26, kStatusHeight - 12);
 
     switch (g_page) {
     case Page::Record: {
@@ -3582,7 +5137,100 @@ void LayoutControls(HWND window) {
             layout.fileLabel = {sideRect.left, top + 72, sideRect.right, top + 92};
             const int center = (sideRect.left + sideRect.right) / 2;
             place(g_recordControl, {center - 85, top + 108, center + 85, top + 254});
-            layout.summary = card({sideRect.left, top + 270, sideRect.right, top + 270 + 6 * 22 + 24}, L"");
+            layout.summary = card({sideRect.left, top + 270, sideRect.right, top + 270 + 8 * 22 + 24}, L"");
+            button(kOpenFolderControl, {sideRect.left, layout.summary.bottom + 10, sideRect.right,
+                                        layout.summary.bottom + 10 + 34});
+        }
+        break;
+    }
+    case Page::Calibrate: {
+        const int gap = 10;
+        const int cLeft = kRailWidth + gap;
+        const int cRight = std::max(static_cast<int>(client.right) - gap, cLeft + 700);
+        const int cTop = kHeaderHeight + kAccentHeight + 30;
+        const int cBottom = std::max(static_cast<int>(layout.status.top) - gap, cTop + 500);
+        const int panelLeft = std::max(cRight - 380, cLeft + 340);
+        const int videoRight = panelLeft - gap;
+
+        // Left: live video, hint line and histogram.
+        layout.histogram = {cLeft, cBottom - 130, videoRight, cBottom};
+        layout.calHint = {cLeft, layout.histogram.top - 24, videoRight, layout.histogram.top - 2};
+        layout.previewFrame = {cLeft, cTop, videoRight, layout.calHint.top - 2};
+        place(g_calPreviewControl, {layout.previewFrame.left + 1, layout.previewFrame.top + 1,
+                                    layout.previewFrame.right - 1, layout.previewFrame.bottom - 1});
+
+        // Right: brightness, contrast, calibration and grabber cards.
+        int y = cTop;
+        const auto adjustment = [&](const wchar_t* title, HWND edit, int minusId, int plusId, HWND slider, int revertId) {
+            const RECT c = card({panelLeft, y, cRight, y + 72}, title);
+            const int cl = c.left + 14;
+            const int cr = c.right - 14;
+            const int row = c.top + 34;
+            field(edit, {cl, row, cl + 56, row + 30});
+            button(minusId, {cl + 62, row, cl + 90, row + 30});
+            place(slider, {cl + 94, row, cr - 108, row + 30});
+            button(plusId, {cr - 104, row, cr - 76, row + 30});
+            button(revertId, {cr - 70, row, cr, row + 30});
+            y = c.bottom + 8;
+        };
+        adjustment(L"Brightness", g_calBrightnessEdit, kCalBrightnessMinus, kCalBrightnessPlus,
+                   g_calBrightnessSlider, kCalBrightnessRevert);
+        adjustment(L"Contrast", g_calContrastEdit, kCalContrastMinus, kCalContrastPlus,
+                   g_calContrastSlider, kCalContrastRevert);
+
+        const RECT calibration = card({panelLeft, y, cRight, y + 286}, L"Calibration");
+        {
+            const int cl = calibration.left + 14;
+            const int cr = calibration.right - 14;
+            const int mid = (cl + cr) / 2;
+            int row = calibration.top + 34;
+            button(kCalLiveControl, {cl, row, cl + 180, row + 26});
+            button(kCalResetControl, {cr - 150, row - 2, cr, row + 28});
+            label(L"Manual calibration:\n1. Select Pick black point, then click a black pixel.\n"
+                  L"2. Select Pick white point, then click a white pixel.\n"
+                  L"3. Select Manual calibration and confirm.\nAuto calibration selects both points for you.",
+                  {cl, row + 34, cr, row + 34 + 82}, g_fonts.note, kMutedColor, DT_LEFT | DT_TOP | DT_WORDBREAK);
+            row += 118;
+            button(kCalPickBlackControl, {cl, row, mid - 3, row + 30});
+            button(kCalPickWhiteControl, {mid + 3, row, cr, row + 30});
+            row += 36;
+            button(kCalManualControl, {cl, row, mid - 3, row + 30});
+            button(kCalAutoControl, {mid + 3, row, cr, row + 30});
+            row += 38;
+            layout.calInstruction = {cl, row, cr, row + 34};
+            layout.calPoints = {cl, row + 36, cr, row + 56};
+        }
+        y = calibration.bottom + 8;
+
+        const RECT device = card({panelLeft, y, cRight, y + 128}, L"NDI device");
+        {
+            const int cl = device.left + 14;
+            const int cr = device.right - 14;
+            int row = device.top + 30;
+            // User and password for the grabber login; the grabber address is the NDI device IP.
+            const int userLabel = 34;
+            const int passwordLabel = 58;
+            const int connectWidth = 84;
+            const int fieldWidth = (cr - cl - userLabel - passwordLabel - connectWidth - 24) / 2;
+            const int userLeft = cl + userLabel;
+            label(L"User", {cl, row, userLeft, row + 28}, g_fonts.note, kMutedColor);
+            field(g_grabberUserControl, {userLeft, row, userLeft + fieldWidth, row + 28});
+            const int passwordLeft = userLeft + fieldWidth + 8 + passwordLabel;
+            label(L"Password", {passwordLeft - passwordLabel, row, passwordLeft, row + 28}, g_fonts.note, kMutedColor);
+            field(g_grabberPasswordControl, {passwordLeft, row, passwordLeft + fieldWidth, row + 28});
+            button(kGrabberConnectControl, {cr - connectWidth, row, cr, row + 28});
+            row += 32;
+            const int mid = (cl + cr) / 2;
+            button(kCalApplyControl, {cl, row, mid - 3, row + 28});
+            button(kCalSaveControl, {mid + 3, row, cr, row + 28});
+            row += 32;
+            button(kDevicePageControl, {cl, row, cr, row + 28});
+        }
+        y = device.bottom + 8;
+        if (y + 30 <= cBottom) {
+            label(L"To change brightness and contrast in the NDI device, enter the User and Password and "
+                  L"select Connect (default: Admin / Admin).",
+                  {panelLeft, y, cRight, y + 32}, g_fonts.note, kAmberColor, DT_LEFT | DT_TOP | DT_WORDBREAK);
         }
         break;
     }
@@ -3597,8 +5245,8 @@ void LayoutControls(HWND window) {
         const int l0 = sLeft;
         const int l1 = sLeft + leftWidth;
 
-        // Left column: device, source, output file.
-        const RECT device = card({l0, sTop, l1, sTop + 186}, L"NDI device");
+        // Left column: NDI settings (device IP and groups) and the source.
+        const RECT device = card({l0, sTop, l1, sTop + 186}, L"NDI settings");
         label(L"NDI device IP", {device.left + 16, device.top + 30, device.right - 16, device.top + 48},
               g_fonts.note, kMutedColor);
         const RECT ipBox{device.left + 16, device.top + 50, device.right - 16 - 84, device.top + 80};
@@ -3614,20 +5262,12 @@ void LayoutControls(HWND window) {
               device.bottom - 4}, g_fonts.note, kMutedColor, DT_LEFT | DT_WORDBREAK);
 
         button(kDefaultSettingsControl, {l0, sBottom - 34, l1, sBottom});
-        const RECT save = card({l0, sBottom - 34 - gap - 122, l1, sBottom - 34 - gap}, L"Save to");
-        const RECT pathBox{save.left + 16, save.top + 34, save.right - 16 - 92, save.top + 66};
-        field(g_pathControl, pathBox);
-        button(kBrowseControl, {pathBox.right + 8, pathBox.top, save.right - 16, pathBox.bottom});
-        button(kOpenFolderControl, {save.left + 16, save.top + 76, save.left + 136, save.top + 106});
-        label(L"Shows the folder in Windows Explorer", {save.left + 146, save.top + 76, save.right - 16,
-              save.top + 106}, g_fonts.note, kMutedColor, DT_LEFT | DT_WORDBREAK);
 
-        const RECT source = card({l0, device.bottom + gap, l1, save.top - gap}, L"Source");
+        const RECT source = card({l0, device.bottom + gap, l1, sBottom - 34 - gap}, L"Source");
         layout.sourceHint = {source.left + 16, source.top + 10, source.right - 16, source.top + 30};
         place(g_sourceListControl, {source.left + 16, source.top + 34, source.right - 16, source.top + 68});
         layout.sourceInfo = {source.left + 16, source.top + 76, source.right - 16, source.bottom - 50};
-        button(kRefreshControl, {source.left + 16, source.bottom - 44, source.left + 100, source.bottom - 14});
-        button(kDevicePageControl, {source.left + 108, source.bottom - 44, source.right - 16, source.bottom - 14});
+        button(kRefreshControl, {source.left + 16, source.bottom - 44, source.right - 16, source.bottom - 14});
 
         // Right column: compact recording options at the bottom, preview above them.
         const int r0 = l1 + gap;
@@ -3635,7 +5275,9 @@ void LayoutControls(HWND window) {
         const int format = static_cast<int>(SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0));
         const bool mp4 = !IsAviFormatIndex(format);
         const bool customFps = SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) == kCustomFrameRate;
-        const int rows = mp4 ? 3 : 2;
+        // With the extra frame rates listed there is no room beside them, so Color gets its own row.
+        const bool colorOwnRow = SegmentListed(kSegmentFrameRate, 0);
+        const int rows = 2 + (mp4 ? 1 : 0) + (colorOwnRow ? 1 : 0);
         const int rowHeight = 28;
         const int formatRowHeight = 36;
         const int rowGap = 8;
@@ -3667,16 +5309,29 @@ void LayoutControls(HWND window) {
         key(L"RECORD FPS", keyLeft, 92);
         const int colorRight = options.right - 16;
         const int colorLeft = colorRight - 240;
-        key(L"COLOR", colorLeft - 62, 56);
-        int fpsRight = colorLeft - 72;
+        int fpsRight = colorOwnRow ? colorRight : colorLeft - 72;
+        if (!colorOwnRow) key(L"COLOR", colorLeft - 62, 56);
         if (customFps) {
             field(g_customFrameRateControl, {fpsRight - 64, y, fpsRight, y + rowHeight});
             fpsRight -= 72;
         }
         segments(kSegmentFrameRate, {valueLeft, y, fpsRight, y + rowHeight});
-        segments(kSegmentColor, {colorLeft, y, colorRight, y + rowHeight});
+        if (colorOwnRow) {
+            y += rowHeight + rowGap;
+            key(L"COLOR", keyLeft, 92);
+            segments(kSegmentColor, {valueLeft, y, valueLeft + 240, y + rowHeight});
+        } else {
+            segments(kSegmentColor, {colorLeft, y, colorRight, y + rowHeight});
+        }
 
-        const RECT preview = card({r0, sTop, r1, options.top - gap}, L"Preview");
+        // Output file, above the recording options.
+        const int saveHeight = 76;
+        const RECT save = card({r0, options.top - gap - saveHeight, r1, options.top - gap}, L"Save to");
+        const RECT pathBox{save.left + 16, save.top + 34, save.right - 16 - 92 - 8, save.top + 66};
+        field(g_pathControl, pathBox);
+        button(kBrowseControl, {pathBox.right + 8, pathBox.top, save.right - 16, pathBox.bottom});
+
+        const RECT preview = card({r0, sTop, r1, save.top - gap}, L"Preview");
         layout.previewFrame = {preview.left + 14, preview.top + 32, preview.right - 14, preview.bottom - 54};
         place(g_previewControl, {layout.previewFrame.left + 1, layout.previewFrame.top + 1,
                                  layout.previewFrame.right - 1, layout.previewFrame.bottom - 1});
@@ -3733,6 +5388,12 @@ void DrawRailIcon(HDC dc, int icon, int x, int y, COLORREF color) {
         break;
     }
     case 1: {
+        // Calibrate: a ring with the left half filled.
+        circle(9.5);
+        graphics.FillPie(&brush, cx - s(9.5), cy - s(9.5), s(19), s(19), 90.0f, 180.0f);
+        break;
+    }
+    case 2: {
         // Settings: a gear with eight rounded teeth around a ring.
         Gdiplus::Pen tooth(argb(color), s(3.2));
         tooth.SetStartCap(Gdiplus::LineCapRound);
@@ -3823,7 +5484,9 @@ void DrawUiButton(const DRAWITEMSTRUCT& item) {
         SelectObject(dc, oldBrush);
         SelectObject(dc, oldPen);
         DeleteObject(ring);
-        const COLORREF inner = disabled ? RGB(90, 90, 90) : kRedColor;
+        // After Stop the button stays disabled and amber until the video file is complete.
+        const bool saving = g_recording && g_stopRequested.load();
+        const COLORREF inner = saving ? kAmberColor : (disabled ? RGB(90, 90, 90) : kRedColor);
         if (g_recording) {
             const HGDIOBJ previousBrush = SelectObject(dc, SolidBrush(inner));
             const HGDIOBJ previousPen = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -3834,7 +5497,7 @@ void DrawUiButton(const DRAWITEMSTRUCT& item) {
             FillEllipse(dc, x - 29, y - 29, x + 29, y + 29, inner);
         }
         const RECT caption{rect.left, y + 60, rect.right, rect.bottom};
-        DrawTextIn(dc, text, caption, g_fonts.normal, disabled ? kMutedColor : kTextColor,
+        DrawTextIn(dc, text, caption, g_fonts.normal, saving ? kAmberColor : (disabled ? kMutedColor : kTextColor),
                    DT_CENTER | DT_TOP | DT_SINGLELINE);
         return;
     }
@@ -3860,8 +5523,9 @@ void DrawUiButton(const DRAWITEMSTRUCT& item) {
     }
     case ButtonKind::Segment: {
         const bool on = SegmentSelected(button.group, button.index);
+        const bool open = button.index == kOtherSegment && OtherSegmentOpen(button.group);
         const COLORREF fill = disabled ? RGB(23, 23, 23) :
-            (on ? kSelectedColor : (pressed ? RGB(45, 45, 45) : RGB(34, 34, 34)));
+            (on ? kSelectedColor : (pressed ? RGB(45, 45, 45) : (open ? RGB(58, 58, 58) : RGB(34, 34, 34))));
         const COLORREF border = disabled ? RGB(40, 40, 40) : (on ? RGB(42, 122, 146) : RGB(51, 51, 51));
         const COLORREF color = disabled ? RGB(85, 85, 85) : (on ? kSelectedTextColor : RGB(187, 187, 187));
         FillColor(dc, rect, fill);
@@ -3895,6 +5559,11 @@ void DrawUiButton(const DRAWITEMSTRUCT& item) {
         fill = pressed ? RGB(90, 40, 40) : RGB(58, 31, 31);
         color = RGB(255, 138, 128);
         break;
+    case ButtonKind::Accent:
+        fill = pressed ? RGB(20, 80, 98) : kSelectedColor;
+        color = RGB(255, 255, 255);
+        border = RGB(42, 122, 146);
+        break;
     default:
         if (control == g_privacyMaskControl && g_drawingPrivacyMask) {
             fill = kSelectedColor;
@@ -3903,6 +5572,14 @@ void DrawUiButton(const DRAWITEMSTRUCT& item) {
             fill = RGB(85, 85, 85);
         }
         break;
+    }
+    const int controlId = GetDlgCtrlID(control);
+    if (!disabled && ((controlId == kCalPickBlackControl && g_pickMode == PickMode::Black) ||
+                      (controlId == kCalPickWhiteControl && g_pickMode == PickMode::White) ||
+                      (controlId == kCalManualControl && CalibrationReady()))) {
+        fill = kGreenColor;
+        color = RGB(0, 0, 0);
+        border = kGreenColor;
     }
     if (disabled) {
         fill = button.kind == ButtonKind::Ghost ? parent : RGB(38, 38, 38);
@@ -3922,7 +5599,7 @@ struct Badge {
 
 Badge CurrentBadge() {
     if (g_recording) {
-        return g_stopRequested.load() ? Badge{L"STOPPING...", kRedColor, RGB(255, 255, 255)}
+        return g_stopRequested.load() ? Badge{L"SAVING VIDEO...", kAmberColor, RGB(40, 28, 0)}
                                       : Badge{L"\u25CF RECORDING", kRedColor, RGB(255, 255, 255)};
     }
     if (g_drawingPrivacyMask) {
@@ -3930,6 +5607,14 @@ Badge CurrentBadge() {
                 kCyanColor, RGB(6, 38, 47)};
     }
     if (NetworkConnectionLost()) return {L"NO NETWORK CONNECTION", kOrangeColor, RGB(255, 255, 255)};
+    if (g_page == Page::Calibrate) {
+        if (g_calibrating) return {L"CALIBRATING", kAmberColor, RGB(40, 28, 0)};
+        if (!g_calOutcome.empty()) {
+            return {g_calOutcome, g_calOutcomeOk ? kGreenColor : kAmberColor,
+                    g_calOutcomeOk ? RGB(10, 42, 20) : RGB(40, 28, 0)};
+        }
+        if (!g_grabberConnected) return {L"NOT CONNECTED", kRedColor, RGB(255, 255, 255)};
+    }
     if (SelectedSource()) return {L"READY", kGreenColor, RGB(10, 42, 20)};
     return {L"NO SOURCE", kAmberColor, RGB(40, 28, 0)};
 }
@@ -4106,7 +5791,14 @@ void PaintRecordPage(HDC dc) {
     PaintRows(dc, rows, {{L"Format", FormatName()}, {L"Record FPS", FrameRateName()}, {L"Color", ColorName()},
                          {L"Privacy masks", MaskCountText()},
                          {L"Save to", folder == L"." ? L"Application folder" : folder},
-                         {L"Free space", freeSpace}});
+                         {L"Free space", freeSpace},
+                         {L"File size", g_recording ? FormatRecordingSize(g_diskStatus.recordingBytes) : L"-"}});
+    const uint64_t dropped = g_droppedFrames.load();
+    const RECT dropRow{rows.left, rows.top + 7 * 22, rows.right, rows.top + 8 * 22};
+    DrawTextIn(dc, L"Dropped frames", {dropRow.left, dropRow.top, dropRow.left + 120, dropRow.bottom},
+               g_fonts.note, kMutedColor, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextIn(dc, std::to_wstring(dropped), {dropRow.left + 120, dropRow.top, dropRow.right, dropRow.bottom},
+               g_fonts.note, dropped > 0 ? kAmberColor : kTextColor, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 }
 
 void PaintSettingsPage(HDC dc) {
@@ -4125,16 +5817,11 @@ void PaintSettingsPage(HDC dc) {
     const NdiSource* source = SelectedSource();
     const auto frame = CurrentPreviewFrame();
     std::wstring video = L"-";
-    std::wstring lastFrame = L"-";
     if (frame) {
         wchar_t text[64]{};
         swprintf_s(text, L"%d \u00D7 %d \u00B7 %.2f FPS", frame->sourceWidth, frame->sourceHeight,
                    frame->frameRateD > 0 ? static_cast<double>(frame->frameRateN) / frame->frameRateD : 0.0);
         video = text;
-        const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - frame->received).count();
-        swprintf_s(text, L"%.1f s ago", static_cast<double>(age) / 1000.0);
-        lastFrame = text;
     }
     const std::wstring ip = source ? NumericSourceAddress(source->address) : L"";
     std::wstring connection = L"No source";
@@ -4154,7 +5841,7 @@ void PaintSettingsPage(HDC dc) {
         COLORREF color;
     };
     const InfoRow rows[] = {{L"Video", video, kTextColor}, {L"Source IP", ip.empty() ? L"-" : ip, kTextColor},
-                            {L"Connection", connection, connectionColor}, {L"Last frame", lastFrame, kTextColor}};
+                            {L"Connection", connection, connectionColor}};
     const RECT& info = g_layout.sourceInfo;
     int y = info.top;
     for (const auto& row : rows) {
@@ -4166,6 +5853,54 @@ void PaintSettingsPage(HDC dc) {
                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         y += 22;
     }
+}
+
+void PaintCalibratePage(HDC dc) {
+    FrameColor(dc, g_layout.previewFrame, g_pickMode != PickMode::None ? kCyanColor : RGB(44, 44, 44),
+               g_pickMode != PickMode::None ? 2 : 1);
+
+    RECT hint = g_layout.calHint;
+    RECT pixel = hint;
+    const int split = std::max(hint.left + 200, hint.right - 270);
+    hint.right = split;
+    pixel.left = split;
+    DrawTextIn(dc, L"Wheel zooms \u00B7 drag pans \u00B7 double-click resets \u00B7 click picks a pixel", hint,
+               g_fonts.note, kMutedColor, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextIn(dc, CalibrationPixelText(), pixel, g_fonts.note, kTextColor,
+               DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    DrawTextIn(dc, CalibrationInstruction(), g_layout.calInstruction, g_fonts.note, kCyanColor,
+               DT_LEFT | DT_TOP | DT_WORDBREAK);
+    DrawTextIn(dc, CalibrationPointsText(), g_layout.calPoints, g_fonts.note, kTextColor,
+               DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    // Histogram of the raw Y values of the live video.
+    const RECT& box = g_layout.histogram;
+    if (box.right <= box.left || box.bottom - box.top <= 20) return;
+    FillColor(dc, box, RGB(0, 70, 45));
+    const int width = box.right - box.left;
+    const int bottom = box.bottom - 20;
+    for (int i = 0; i <= 5; ++i) {
+        const int x = box.left + i * (width - 1) / 5;
+        FillColor(dc, {x, box.top, x + 1, bottom}, RGB(0, 105, 70));
+        const std::wstring text = i == 5 ? L"255" : std::to_wstring(i * 50);
+        const int textWidth = TextWidth(g_fonts.note, text);
+        const int left = i == 5 ? x - textWidth - 2 : x + 2;
+        DrawTextIn(dc, text, {left, bottom + 1, left + textWidth + 4, box.bottom}, g_fonts.note, RGB(255, 255, 255),
+                   DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    }
+    const auto frame = FreshCalibrationFrame();
+    if (!frame) return;
+    const int peak = *std::max_element(frame->histogram.begin(), frame->histogram.end());
+    if (peak == 0) return;
+    for (int i = 0; i < 256; ++i) {
+        const int x = box.left + i * (width - 1) / 255;
+        const int height = static_cast<int>(static_cast<int64_t>(frame->histogram[static_cast<size_t>(i)]) *
+                                            (bottom - box.top) / peak);
+        if (height > 0) FillColor(dc, {x, bottom - height, x + 1, bottom}, RGB(255, 255, 255));
+    }
+    const int titleWidth = TextWidth(g_fonts.bold, L"Histogram");
+    DrawTextIn(dc, L"Histogram", {box.left + (width - titleWidth) / 2, box.top + 2, box.left + (width + titleWidth) / 2 + 4,
+               box.top + 22}, g_fonts.bold, RGB(255, 255, 0), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 void PaintMainWindow(HWND window, HDC target, const RECT& dirty) {
@@ -4182,6 +5917,7 @@ void PaintMainWindow(HWND window, HDC target, const RECT& dirty) {
     for (const auto& label : g_layout.labels) DrawTextIn(dc, label.text, label.rect, label.font, label.color, label.format);
     switch (g_page) {
     case Page::Record: PaintRecordPage(dc); break;
+    case Page::Calibrate: PaintCalibratePage(dc); break;
     case Page::Settings: PaintSettingsPage(dc); break;
     }
     PaintSplitter(dc);
@@ -4348,20 +6084,35 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             UpdateStreamInformation();
             UpdateConnectionState();
             InvalidateRect(g_previewControl, nullptr, FALSE);
+            if (g_page == Page::Calibrate) TickCalibrationPage();
             RECT client{};
             GetClientRect(window, &client);
             const RECT chrome{kRailWidth, 0, client.right, kHeaderHeight + kAccentHeight + 24};
             InvalidateRect(window, &chrome, FALSE);
+        } else if (wParam == kLiveApplyTimer) {
+            KillTimer(window, kLiveApplyTimer);
+            if (g_deviceBusy) {
+                SetTimer(window, kLiveApplyTimer, 250, nullptr);
+            } else if (g_grabberConnected && !g_calibrating) {
+                ApplyGrabber(true);
+            }
         }
+        return 0;
+    case kDeviceMessage: {
+        std::unique_ptr<DeviceResult> result(reinterpret_cast<DeviceResult*>(lParam));
+        OnDeviceResult(*result);
+        return 0;
+    }
+    case kCalibrationValuesMessage:
+        SetCalibrationControls(static_cast<int>(wParam) - 1000, static_cast<int>(lParam));
         return 0;
     case WM_COMMAND: {
         const int id = LOWORD(wParam);
         const int code = HIWORD(wParam);
         const HWND control = reinterpret_cast<HWND>(lParam);
         // Owner-drawn buttons report a quick second click as a double-click. Only the zoom
-        // buttons repeat; every other button acts once.
-        if (code == BN_DOUBLECLICKED && g_buttonStyles.count(control) &&
-            id != kZoomInPreviewControl && id != kZoomOutPreviewControl) {
+        // and value buttons repeat; every other button acts once.
+        if (code == BN_DOUBLECLICKED && g_buttonStyles.count(control) && !RepeatsOnDoubleClick(id)) {
             return 0;
         }
         if (id >= kRailControl && id < kRailControl + kRailPages) {
@@ -4373,6 +6124,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             return 0;
         }
         if (std::find(g_edits.begin(), g_edits.end(), control) != g_edits.end()) {
+            OnCalibrationEdit(control, code);
             if (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
                 for (const auto& field : g_layout.fields) {
                     if (field.first == control) InvalidateRect(window, &field.second, FALSE);
@@ -4384,6 +6136,7 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             }
             return 0;
         }
+        if (HandleCalibrationCommand(id, code, control)) return 0;
         switch (id) {
         case kRefreshControl:
             NDIlib_find_wait_for_sources(g_finder, 250);
@@ -4487,14 +6240,15 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     }
     case kStatusMessage: {
         std::unique_ptr<std::wstring> status(reinterpret_cast<std::wstring*>(lParam));
-        if (*status != L"Recording video..." || !g_stopRequested.load()) {
+        if (status->find(L"Recording video...") != 0 || !g_stopRequested.load()) {
             SetStatus(*status);
         }
         if (status->find(L"Recording failed:") == 0 ||
             *status == L"Recording failed with an unexpected error." ||
-            *status == L"Recording saved." ||
+            status->find(L"Recording saved.") == 0 ||
             *status == L"Stopped before video arrived; no file was created.") {
             g_recording = false;
+            g_diskStatus.recordingBytes.reset();
             UpdateRecordingTimer();
             EnableWindow(g_recordControl, TRUE);
             SetWindowTextW(g_recordControl, L"Start recording");
@@ -4507,10 +6261,14 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         g_closing.store(true);
         StopRecording();
         StopPreview();
+        ShutDownCalibration();
         {
             MSG pending{};
             while (PeekMessageW(&pending, window, kStatusMessage, kStatusMessage, PM_REMOVE)) {
                 delete reinterpret_cast<std::wstring*>(pending.lParam);
+            }
+            while (PeekMessageW(&pending, window, kDeviceMessage, kDeviceMessage, PM_REMOVE)) {
+                delete reinterpret_cast<DeviceResult*>(pending.lParam);
             }
         }
         DestroyWindow(window);
@@ -4518,8 +6276,10 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     case WM_DESTROY:
         KillTimer(window, 1);
         KillTimer(window, 2);
+        KillTimer(window, kLiveApplyTimer);
         g_performanceMonitor.reset();
         StopPreview();
+        ShutDownCalibration();
         if (g_worker.joinable()) {
             g_stopRequested.store(true);
             g_worker.join();
@@ -4555,7 +6315,21 @@ bool RegisterWindowClasses(HINSTANCE instance) {
     previewClass.hInstance = instance;
     previewClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     previewClass.lpszClassName = kPreviewClass;
-    return RegisterClassExW(&windowClass) && RegisterClassExW(&previewClass);
+    WNDCLASSEXW calibrateClass{};
+    calibrateClass.cbSize = sizeof(calibrateClass);
+    calibrateClass.style = CS_DBLCLKS;
+    calibrateClass.lpfnWndProc = CalibratePreviewProcedure;
+    calibrateClass.hInstance = instance;
+    calibrateClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    calibrateClass.lpszClassName = kCalibratePreviewClass;
+    WNDCLASSEXW sliderClass{};
+    sliderClass.cbSize = sizeof(sliderClass);
+    sliderClass.lpfnWndProc = SliderProcedure;
+    sliderClass.hInstance = instance;
+    sliderClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    sliderClass.lpszClassName = kSliderClass;
+    return RegisterClassExW(&windowClass) && RegisterClassExW(&previewClass) &&
+           RegisterClassExW(&calibrateClass) && RegisterClassExW(&sliderClass);
 }
 
 } // namespace
@@ -4635,6 +6409,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int showCommand) {
         if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE && ours && g_drawingPrivacyMask) {
             CancelMaskDrawing();
             SetStatus(L"Mask drawing canceled.");
+            continue;
+        }
+        if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE && ours && g_pickMode != PickMode::None) {
+            g_pickMode = PickMode::None;
+            RefreshCalibrationPage();
             continue;
         }
         TranslateMessage(&message);

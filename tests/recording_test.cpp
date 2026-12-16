@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <iostream>
+#include <iterator>
 
 namespace {
 
@@ -23,7 +24,6 @@ public:
 
     ~TempDirectory() {
         DeleteFileW(File(L"test.mp4").c_str());
-        DeleteFileW(File(L"hevc.mp4").c_str());
         DeleteFileW(File(L"test.avi").c_str());
         DeleteFileW(File(L"overflow.avi").c_str());
         DeleteFileW(File(L"lagarith.avi").c_str());
@@ -35,6 +35,9 @@ public:
         DeleteFileW(File(L"frame-rate.mp4").c_str());
         DeleteFileW(File(L"existing.mp4").c_str());
         DeleteFileW(File(L"existing_1.mp4").c_str());
+        DeleteFileW(File(L"existing.avi").c_str());
+        DeleteFileW(File(L"drops.txt").c_str());
+        DeleteFileW(File(L"size-test.avi").c_str());
         RemoveDirectoryW(File(L"existing_2.mp4").c_str());
         RemoveDirectoryW(path_.c_str());
     }
@@ -131,8 +134,8 @@ void CheckNdiGroupDiscovery() {
 
 void CheckOutputCollisions(const TempDirectory& temp) {
     const auto path = temp.File(L"existing.mp4");
-    Require(!OutputPathAttributes(path), "An unused output path was reported as existing.");
-    for (const auto& filePath : {path, temp.File(L"existing_1.mp4")}) {
+    Require(AvailableOutputPath(path) == path, "An unused output path should be unchanged.");
+    for (const auto& filePath : {path, temp.File(L"existing_1.mp4"), temp.File(L"existing.avi")}) {
         HANDLE file = CreateFileW(filePath.c_str(), GENERIC_WRITE, 0, nullptr,
                                   CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         Require(file != INVALID_HANDLE_VALUE, "Could not create an existing-output test file.");
@@ -141,40 +144,40 @@ void CheckOutputCollisions(const TempDirectory& temp) {
         const bool saved = WriteFile(file, &marker, 1, &written, nullptr) && written == 1;
         CloseHandle(file);
         Require(saved, "Could not write an existing-output test file.");
+        if (filePath == path) {
+            Require(AvailableOutputPath(path) == temp.File(L"existing_1.mp4"),
+                    "The first collision should use suffix _1.");
+        }
     }
     Require(CreateDirectoryW(temp.File(L"existing_2.mp4").c_str(), nullptr) != FALSE,
             "Could not create an occupied numbered output directory.");
-    Require(NumberedOutputPath(path) == temp.File(L"existing_3.mp4") &&
-            NumberedOutputPath(temp.File(L"capture.avi")) == temp.File(L"capture_1.avi") &&
-            NumberedOutputPath(temp.File(L"capture")) == temp.File(L"capture_1"),
+    Require(AvailableOutputPath(path) == temp.File(L"existing_3.mp4") &&
+            AvailableOutputPath(temp.File(L"existing.avi")) == temp.File(L"existing_1.avi") &&
+            AvailableOutputPath(temp.File(L"capture.avi")) == temp.File(L"capture.avi") &&
+            AvailableOutputPath(temp.File(L"capture")) == temp.File(L"capture"),
             "Numbered output did not preserve the extension or skip occupied names.");
     bool rejected = false;
     try { OutputPathAttributes(temp.File(L"invalid<name>.mp4")); }
     catch (const std::runtime_error&) { rejected = true; }
     Require(rejected, "An invalid output path was treated as an unused filename.");
 
-    static int action = IDCANCEL;
-    static bool safeDefault = false;
-    for (const int choice : {IDCANCEL, kOverwriteOutput, kNumberedOutput, kChooseOutput, 0}) {
-        action = choice;
-        safeDefault = false;
-        const UINT_PTR timer = SetTimer(nullptr, 0, 10, [](HWND, UINT, UINT_PTR, DWORD) {
-            HWND dialog = GetActiveWindow();
-            if (!GetDlgItem(dialog, kNumberedOutput)) return;
-            safeDefault = LOWORD(SendMessageW(dialog, DM_GETDEFID, 0, 0)) == IDCANCEL &&
-                GetFocus() == GetDlgItem(dialog, IDCANCEL);
-            if (action == 0) SendMessageW(dialog, WM_CLOSE, 0, 0);
-            else SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(action, BN_CLICKED), 0);
-        });
-        Require(timer != 0, "Could not schedule the existing-output dialog test.");
-        struct StopTimer {
-            UINT_PTR timer;
-            ~StopTimer() { KillTimer(nullptr, timer); }
-        } stop{timer};
-        const INT_PTR result = ChooseExistingOutputAction(path);
-        Require(safeDefault && result == (choice == 0 ? IDCANCEL : choice),
-                "Existing-output dialog did not default to Cancel or return the chosen action.");
-    }
+    bool aviRejected = false;
+    try { AviContainer existing(path, {}, kAviSegmentBytes); }
+    catch (const std::runtime_error&) { aviRejected = true; }
+    Require(aviRejected, "The AVI writer should not overwrite an existing file.");
+    std::vector<uint8_t> pixels(16 * 16 * 4);
+    NDIlib_video_frame_v2_t frame{};
+    frame.xres = 16;
+    frame.yres = 16;
+    frame.FourCC = NDIlib_FourCC_video_type_BGRX;
+    frame.frame_rate_N = 15;
+    frame.frame_rate_D = 1;
+    frame.line_stride_in_bytes = 16 * 4;
+    frame.p_data = pixels.data();
+    bool mp4Rejected = false;
+    try { Mp4Writer existing(path, frame); }
+    catch (const std::runtime_error&) { mp4Rejected = true; }
+    Require(mp4Rejected, "The MP4 writer should not overwrite an existing file.");
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     Require(file != INVALID_HANDLE_VALUE, "Existing recording disappeared during collision handling.");
@@ -183,7 +186,7 @@ void CheckOutputCollisions(const TempDirectory& temp) {
     const bool unchanged = ReadFile(file, &marker, 1, &read, nullptr) && read == 1 &&
         marker == 'X' && GetFileSize(file, nullptr) == 1;
     CloseHandle(file);
-    Require(unchanged, "Choosing an existing-output action modified the existing file prematurely.");
+    Require(unchanged, "An existing recording was modified during collision handling.");
 }
 
 void CheckFrameRateConversion() {
@@ -351,8 +354,8 @@ void CheckQueuedFrameRate(const std::wstring& path, RecordingFormat format,
     CameraQueue queue;
     queue.recording = true;
     const auto start = std::chrono::steady_clock::now();
-    const int width = format == RecordingFormat::HevcMp4 ? 1280 : 96;
-    const int height = format == RecordingFormat::HevcMp4 ? 720 : 64;
+    constexpr int width = 96;
+    constexpr int height = 64;
     for (int i = 0; i < 120; ++i) {
         auto frame = std::make_shared<CameraFrame>();
         frame->width = width;
@@ -432,6 +435,7 @@ void CheckQueuedFrameRate(const std::wstring& path, RecordingFormat format,
         Require(count == expectedCount && std::abs(end - expectedEnd) <= 10'000,
                 "MP4 FPS conversion changed the frame count or recording duration.");
     }
+    Require(DeleteFileW(path.c_str()) != FALSE, "Could not remove the FPS test recording.");
 }
 
 void CheckAvi(const std::wstring& path, size_t frameBytes, size_t rowBytes) {
@@ -507,6 +511,88 @@ void CheckMp4(const std::wstring& path) {
     CheckHResult(buffer->Unlock(), L"Unlocking decoded frame");
     Require(valid, "Decoded MP4 frame has an unsupported layout.");
     Require(upright, "Decoded MP4 frame is vertically inverted.");
+}
+
+// A long AVI recording stays in one OpenDML file made of RIFF segments. Walks the file and checks the
+// RIFF sizes, one video chunk per frame, a standard index per segment and a super index that lists them.
+void CheckOpenDmlAvi(const std::wstring& path, const NDIlib_video_frame_v2_t& frame) {
+    constexpr int frames = 120;
+    // Small enough that every few frames start a new segment.
+    constexpr ULONGLONG segmentBytes = 60 * 1024;
+    {
+        AviWriter writer(path, frame, false, {}, false, segmentBytes);
+        for (int i = 0; i < frames; ++i) writer.Write(frame);
+        writer.Finish();
+    }
+    std::ifstream stream(path, std::ios::binary);
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    const auto u32 = [&](size_t offset) {
+        Require(offset + 4 <= bytes.size(), "The AVI file ends inside a header.");
+        uint32_t value = 0;
+        std::memcpy(&value, &bytes[offset], 4);
+        return value;
+    };
+    const auto tag = [&](size_t offset) {
+        Require(offset + 4 <= bytes.size(), "The AVI file ends inside a chunk tag.");
+        return std::string(reinterpret_cast<const char*>(&bytes[offset]), 4);
+    };
+    size_t position = 0;
+    int segments = 0;
+    int chunks = 0;
+    std::vector<size_t> indexPositions;
+    while (position < bytes.size()) {
+        Require(tag(position) == "RIFF" && tag(position + 8) == (segments == 0 ? "AVI " : "AVIX"),
+                "An AVI segment does not start with the expected RIFF header.");
+        const size_t riffEnd = position + 8 + u32(position + 4);
+        Require(riffEnd <= bytes.size(), "An AVI segment is larger than the file.");
+        int segmentChunks = 0;
+        bool hasMovi = false;
+        size_t index = position + 12;
+        while (index < riffEnd) {
+            const size_t size = u32(index + 4);
+            if (tag(index) == "LIST" && tag(index + 8) == "movi") {
+                hasMovi = true;
+                const size_t end = index + 8 + size;
+                size_t chunk = index + 12;
+                while (chunk < end) {
+                    const size_t chunkSize = u32(chunk + 4);
+                    if (tag(chunk) == "00db") ++segmentChunks;
+                    if (tag(chunk) == "ix00") {
+                        indexPositions.push_back(chunk);
+                        Require(u32(chunk + 12) == static_cast<uint32_t>(segmentChunks),
+                                "A standard index does not list every frame of its segment.");
+                    }
+                    chunk += 8 + chunkSize + (chunkSize & 1);
+                }
+                Require(chunk == end, "A movi list size does not match its chunks.");
+            }
+            index += 8 + size + (size & 1);
+        }
+        Require(index == riffEnd && hasMovi && segmentChunks > 0, "An AVI segment has an invalid layout.");
+        chunks += segmentChunks;
+        ++segments;
+        position = riffEnd;
+    }
+    Require(segments > 2 && chunks == frames && static_cast<int>(indexPositions.size()) == segments,
+            "The OpenDML AVI does not hold every frame in indexed segments.");
+
+    size_t superIndex = 0;
+    for (size_t i = 0; i + 4 < std::min<size_t>(bytes.size(), 200000); ++i) {
+        if (tag(i) == "indx") { superIndex = i; break; }
+    }
+    Require(superIndex != 0 && u32(superIndex + 12) == static_cast<uint32_t>(segments),
+            "The AVI super index does not list every segment.");
+    uint32_t listedFrames = 0;
+    for (int i = 0; i < segments; ++i) {
+        const size_t entry = superIndex + 8 + 24 + 16 * static_cast<size_t>(i);
+        const uint64_t offset = u32(entry) | (static_cast<uint64_t>(u32(entry + 4)) << 32);
+        Require(offset == indexPositions[static_cast<size_t>(i)] && tag(static_cast<size_t>(offset)) == "ix00",
+                "A super index entry does not point at its standard index.");
+        listedFrames += u32(entry + 12);
+    }
+    Require(listedFrames == frames, "The super index does not add up to the recorded frames.");
+    // The header counts every frame, including those in later segments.
+    Require(u32(24 + 8 + 16) == frames, "The AVI header does not count every frame.");
 }
 
 void CheckMonochromeRecording(const std::wstring& aviPath, const std::wstring& mp4Path) {
@@ -724,6 +810,32 @@ void CheckNdiPreviewAndRecording(const NDIlib_video_frame_v2_t& frame,
     const size_t bottom = static_cast<size_t>(preview->width) * 4 * (preview->height * 3 / 4);
     Require(preview->pixels[top] > preview->pixels[bottom] + 100,
             "Live NDI preview is vertically inverted.");
+}
+
+void CheckDroppedFrameReport(TempDirectory& temp) {
+    g_droppedFrames.store(0);
+    Require(!UpdateDroppedFrames(0), "A zero NDI drop total was counted.");
+    Require(UpdateDroppedFrames(3) && g_droppedFrames.load() == 3,
+            "The first NDI drop total was not counted.");
+    Require(!UpdateDroppedFrames(3) && UpdateDroppedFrames(5) && g_droppedFrames.load() == 5,
+            "The NDI drop total was added up instead of replaced.");
+    g_droppedFrames.store(0);
+    Require(DroppedFramesStatusText(5) == L"Recording video... 5 frame(s) dropped by NDI.",
+            "Dropped frame status text changed.");
+
+    Require(DropReportPath(L"C:\\rec\\video.mp4") == L"C:\\rec\\video.txt" &&
+            DropReportPath(L"C:\\rec.v1\\video") == L"C:\\rec.v1\\video.txt",
+            "The drop report is not named after the video.");
+    const std::wstring report = temp.File(L"drops.txt");
+    Require(WriteDropReport(report, DropReportText(L"C:\\rec\\video.mp4", L"CAMERA (Source 1)", 5, 65000, {})),
+            "The drop report could not be written.");
+    std::ifstream file(report, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    Require(text.find("video.mp4") != std::string::npos &&
+            text.find("CAMERA (Source 1)") != std::string::npos &&
+            text.find("00:01:05") != std::string::npos &&
+            text.find("dropped by the NDI receiver: 5") != std::string::npos,
+            "The drop report is missing the file, source, time or count.");
 }
 
 void CheckQueueOverflowDrain(const std::wstring& outputPath) {
@@ -978,8 +1090,245 @@ void CheckUserGuide(const std::wstring& guide) {
     }
 }
 
+// A minimal Magewell-style HTTP endpoint on the loopback adapter.
+class FakeGrabber {
+public:
+    FakeGrabber() {
+        WSADATA data{};
+        Require(WSAStartup(MAKEWORD(2, 2), &data) == 0, "Could not start Winsock for the fake grabber.");
+        listener_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        Require(listener_ != INVALID_SOCKET, "Could not create the fake grabber socket.");
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        Require(bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+                listen(listener_, 8) == 0, "Could not listen with the fake grabber.");
+        int length = sizeof(address);
+        getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length);
+        port = ntohs(address.sin_port);
+        worker_ = std::thread([this] { Serve(); });
+    }
+
+    ~FakeGrabber() {
+        stop_.store(true);
+        worker_.join();
+        closesocket(listener_);
+        WSACleanup();
+    }
+
+    unsigned short port = 0;
+    std::atomic<int> brightness{0};
+    std::atomic<int> contrast{100};
+
+private:
+    static std::string Param(const std::string& query, const std::string& name) {
+        const size_t at = query.find("&" + name + "=");
+        if (at == std::string::npos) return {};
+        const size_t start = at + name.size() + 2;
+        return query.substr(start, query.find('&', start) - start);
+    }
+
+    std::string Respond(const std::string& request) {
+        const size_t start = request.find("/mwapi?method=");
+        if (start == std::string::npos) return R"({"status":1})";
+        const std::string query = request.substr(start + 14, request.find(' ', start) - start - 14);
+        const bool signedIn = request.find("Cookie: sid=TESTSID") != std::string::npos;
+        if (query.rfind("login", 0) == 0) {
+            return Param(query, "id") == "Admin" && Param(query, "pass") == "e3afed0047b08059d0fada10f400c1e5"
+                ? R"({"status":0,"sid":"TESTSID"})" : R"({"status":36})";
+        }
+        if (!signedIn) return R"({"status":2})";
+        if (query.rfind("get-video-config", 0) == 0) {
+            return R"({"status":0,"extra":{"a":[1,"}"]},"brightness":)" + std::to_string(brightness.load()) +
+                   R"(,"contrast":)" + std::to_string(contrast.load()) + "}";
+        }
+        if (query.rfind("set-video-config", 0) == 0) {
+            brightness = std::stoi(Param(query, "brightness"));
+            contrast = std::stoi(Param(query, "contrast"));
+            return R"({"status":0})";
+        }
+        return R"({"status":1})";
+    }
+
+    void Serve() {
+        while (!stop_.load()) {
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(listener_, &readable);
+            timeval wait{0, 50'000};
+            if (select(0, &readable, nullptr, nullptr, &wait) <= 0) continue;
+            SOCKET client = accept(listener_, nullptr, nullptr);
+            if (client == INVALID_SOCKET) continue;
+            char buffer[4096]{};
+            const int received = recv(client, buffer, sizeof(buffer) - 1, 0);
+            if (received > 0) {
+                const std::string body = Respond(std::string(buffer, static_cast<size_t>(received)));
+                const std::string reply = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                    std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+                send(client, reply.data(), static_cast<int>(reply.size()), 0);
+            }
+            closesocket(client);
+        }
+    }
+
+    SOCKET listener_ = INVALID_SOCKET;
+    std::atomic<bool> stop_{false};
+    std::thread worker_;
+};
+
+template <class Function>
+bool Throws(Function function) {
+    try {
+        function();
+    } catch (const std::exception&) {
+        return true;
+    }
+    return false;
+}
+
+void CheckGrabberAndCalibration() {
+    Require(grabber::Md5Hex("Admin") == "e3afed0047b08059d0fada10f400c1e5", "The grabber password hash is wrong.");
+    Require(grabber::ParseEndpoint(L" 172.22.2.2 ").host == L"172.22.2.2" &&
+            grabber::ParseEndpoint(L"172.22.2.2").port == 80 && grabber::ParseEndpoint(L"host-1:8080").port == 8080,
+            "Grabber addresses were not parsed.");
+    for (const wchar_t* bad : {L"", L"a b", L"1.2.3.4:0", L"1.2.3.4:70000", L"1.2.3.4:80:81", L"http://1.2.3.4", L"1.2.3.4/x"}) {
+        Require(Throws([&] { grabber::ParseEndpoint(bad); }), "An invalid grabber address was accepted.");
+    }
+    Require(grabber::UserQueryValue(L"Admin") == "Admin" && Throws([] { grabber::UserQueryValue(L""); }) &&
+            Throws([] { grabber::UserQueryValue(L"a&b"); }), "The grabber user name was not validated.");
+    const auto json = grabber::ParseJsonObject(R"({ "status": 0, "sid": "ab1", "nested": {"x": ["}", 1]}, "brightness": -5 })");
+    Require(json.at("status") == "0" && json.at("sid") == "ab1" && json.at("brightness") == "-5" && !json.count("x"),
+            "The grabber JSON was not parsed.");
+    Require(Throws([] { grabber::ParseJsonObject("{\"a\":"); }) && Throws([] { grabber::ParseJsonObject("[]"); }),
+            "Malformed grabber JSON was accepted.");
+
+    // UYVY: U Y0 V Y1 per two pixels; only Y is kept.
+    std::vector<uint8_t> uyvy(4 * 2 * 2);
+    for (size_t i = 0; i < uyvy.size(); i += 2) uyvy[i] = 128, uyvy[i + 1] = static_cast<uint8_t>(i);
+    const auto gray = grabber::ExtractUyvy(uyvy.data(), uyvy.size(), 4, 2, 8);
+    Require(gray->At(0, 0) == 0 && gray->At(3, 0) == 6 && gray->At(1, 1) == 10 && gray->stride == 4 &&
+            gray->histogram[0] == 1 && gray->histogram[14] == 1,
+            "UYVY luma extraction is wrong.");
+    Require(Throws([&] { grabber::ExtractUyvy(uyvy.data(), uyvy.size(), 3, 2, 8); }) &&
+            Throws([&] { grabber::ExtractUyvy(uyvy.data(), uyvy.size() - 1, 4, 2, 8); }),
+            "Invalid UYVY frames were accepted.");
+    Require(grabber::CorrectValue(128) == 128 && grabber::CorrectValue(129) == 130 &&
+            grabber::CorrectValue(254) == 255 && grabber::CorrectValue(255) == 255 && grabber::CorrectValue(0) == 0,
+            "The +1 display correction is wrong.");
+    const auto bmp = grabber::EncodeBmp8(*gray);
+    Require(bmp.size() == 14 + 40 + 1024 + 8 && bmp[0] == 'B' && bmp[1] == 'M' && bmp[1078] == 8 && bmp.back() == 6,
+            "The 8-bit BMP encoding is wrong.");
+
+    // Dark left half, bright right half, each flat.
+    constexpr int width = 64, height = 48;
+    std::vector<uint8_t> picture(static_cast<size_t>(width) * height * 2);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            picture[(static_cast<size_t>(y) * width + x) * 2] = 128;
+            picture[(static_cast<size_t>(y) * width + x) * 2 + 1] = x < width / 2 ? 12 : 235;
+        }
+    }
+    const auto scene = grabber::ExtractUyvy(picture.data(), picture.size(), width, height, width * 2);
+    const auto points = grabber::FindAutoPoints(*scene);
+    Require(points && points->first.x < width / 2 - 2 && points->second.x > width / 2 + 2,
+            "Auto calibration did not find the dark and bright areas.");
+
+    // The search assumes a monotonic grabber: output = (raw - 128) * contrast + 128 + brightness.
+    const auto reading = [](int raw, int brightness, int contrast) {
+        return std::clamp(static_cast<int>(std::lround((raw - 128) * contrast / 100.0 + 128 + brightness)), 0, 255);
+    };
+    grabber::CalibrationState state{0, 100};
+    grabber::VideoSettings device{0, 100};
+    int applies = 0;
+    const auto outcome = grabber::RunCalibration(state,
+        [&](int b, int c) { device = {b, c}; ++applies; },
+        [&] { return grabber::Measurement{reading(20, device.brightness, device.contrast),
+                                          reading(230, device.brightness, device.contrast)}; },
+        [](int, bool) {});
+    Require(outcome.finished && outcome.last.black == 0 && outcome.last.white == 255 &&
+            state.brightness == device.brightness && state.contrast == device.contrast && applies > 2,
+            "Calibration did not reach black 0 and white 255.");
+    grabber::CalibrationState unreachable{0, 100};
+    Require(Throws([&] {
+                grabber::RunCalibration(unreachable, [](int, int) {},
+                    [&] { return grabber::Measurement{reading(200, unreachable.brightness, unreachable.contrast), 255}; },
+                    [](int, bool) {});
+            }), "An unreachable black point was not reported.");
+    int calls = 0;
+    bool cancelled = false;
+    try {
+        grabber::CalibrationState stopping{0, 100};
+        grabber::RunCalibration(stopping, [&](int, int) { if (++calls == 3) throw grabber::Cancelled(); },
+                                [] { return grabber::Measurement{0, 0}; }, [](int, bool) {});
+    } catch (const grabber::Cancelled&) {
+        cancelled = true;
+    }
+    Require(cancelled && calls == 3, "Cancelling a calibration did not stop it.");
+
+    FakeGrabber fake;
+    const std::wstring address = L"127.0.0.1:" + std::to_wstring(fake.port);
+    grabber::MagewellClient client;
+    bool rejected = false;
+    try {
+        client.Connect(address, L"wrong");
+    } catch (const grabber::DeviceError& error) {
+        rejected = std::string(error.what()).find("Authentication failed") != std::string::npos;
+    }
+    Require(rejected, "A wrong grabber password was not rejected.");
+    Require(Throws([&] { client.Read(); }), "The grabber client worked without a session.");
+    fake.brightness = 7;
+    fake.contrast = 120;
+    const auto connected = client.Connect(address, L"Admin");
+    Require(connected == grabber::VideoSettings{7, 120}, "Connecting did not read the grabber settings.");
+    Require(client.Apply(-13, 109) == grabber::VideoSettings{-13, 109} && fake.brightness == -13 &&
+            fake.contrast == 109, "Applying settings did not reach the grabber.");
+    Require(Throws([&] { client.Apply(101, 100); }) && Throws([&] { client.Apply(0, 49); }),
+            "Out-of-range grabber settings were accepted.");
+    Require(client.Read() == grabber::VideoSettings{-13, 109}, "Reading the grabber settings failed.");
+    client.Disconnect();
+    Require(Throws([&] { client.Read(); }), "A disconnected grabber client still worked.");
+}
+
 bool Shown(HWND control) {
     return (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE) != 0;
+}
+
+void CheckRecordingFileSize(const TempDirectory& temp) {
+    g_recordingPath = temp.File(L"size-test.avi");
+    g_recording = true;
+    g_recordStart.store(0);
+    Require(!RecordingFileSize(), "The file size should be unavailable before recording starts.");
+    g_recordStart.store(GetTickCount64());
+    Require(!RecordingFileSize(), "A missing recording file should have no size.");
+    {
+        std::ofstream file(g_recordingPath, std::ios::binary);
+        Require(static_cast<bool>(file), "Could not create the file size test recording.");
+        file.write("12345", 5);
+        file.flush();
+        Require(static_cast<bool>(file), "Could not write the file size test recording.");
+        Require(RecordingFileSize() == 5, "The active recording file size was not read correctly.");
+        file.write("6789", 4);
+        file.flush();
+        Require(static_cast<bool>(file) && RecordingFileSize() == 9,
+                "The active recording file size did not reflect growth.");
+    }
+    g_recordStart.store(GetTickCount64() - 15000);
+    g_stopRequested.store(false);
+    Require(RecordingBytesPerSecond(RecordingFileSize()).has_value() &&
+            !RecordingBytesPerSecond(std::nullopt),
+            "The recording write rate should require an available file size.");
+    g_stopRequested.store(true);
+    Require(!RecordingBytesPerSecond(RecordingFileSize()),
+            "The recording write-rate estimate should stop during finalization.");
+    g_stopRequested.store(false);
+    Require(FormatRecordingSize(std::nullopt) == L"N/A" && FormatRecordingSize(5) == L"5 B" &&
+            FormatRecordingSize(1536) == L"1.5 KB" &&
+            FormatRecordingSize(5 * kGigabyte) == L"5.0 GB",
+            "The recording file size was not formatted correctly.");
+    g_recording = false;
+    Require(!RecordingFileSize(), "The file size should not be read while idle.");
+    g_recordStart.store(0);
+    g_recordingPath.clear();
 }
 
 void Click(HWND window, int id) {
@@ -1002,15 +1351,54 @@ void CheckUserInterface() {
     Require(window != nullptr, "Could not create the application window.");
 
     Require(g_page == Page::Record && Shown(g_previewControl) && Shown(g_recordControl) &&
+            Shown(GetDlgItem(window, kOpenFolderControl)) &&
             !Shown(g_privacyMaskControl) && !Shown(g_pathControl),
-            "The Record page should show the preview and record button, without mask tools.");
+            "The Record page should show the preview, record button and Recording folder button, without mask tools.");
     Click(window, kRailControl + static_cast<int>(Page::Settings));
     Require(g_page == Page::Settings && Shown(g_pathControl) && Shown(g_discoveryIpControl) &&
             Shown(g_sourceListControl) && Shown(g_codecSettingsControl) &&
             Shown(g_previewControl) && Shown(g_privacyMaskControl) &&
-            Shown(GetDlgItem(window, kOpenFolderControl)) && !Shown(g_recordControl) &&
+            !Shown(GetDlgItem(window, kOpenFolderControl)) && !Shown(g_recordControl) &&
             !Shown(GetDlgItem(window, kSegmentControl + kSegmentBitrate * 10)),
             "The Settings page should show all source and output settings and the preview.");
+    Require(!Shown(g_grabberUserControl) && !Shown(g_grabberPasswordControl) &&
+            !Shown(GetDlgItem(window, kGrabberConnectControl)) && !Shown(g_calPreviewControl),
+            "The Settings page should not show the grabber login.");
+
+    g_connectAttempted = true;  // keeps the check off the network
+    Click(window, kRailControl + static_cast<int>(Page::Calibrate));
+    Require(g_page == Page::Calibrate && Shown(g_calPreviewControl) && Shown(g_calBrightnessSlider) &&
+            Shown(g_calContrastEdit) && Shown(GetDlgItem(window, kCalManualControl)) && !Shown(g_previewControl) &&
+            !Shown(g_recordControl),
+            "The Calibrate page should show the calibration video and controls.");
+    Require(Shown(g_grabberUserControl) && Shown(g_grabberPasswordControl) &&
+            ControlText(g_grabberUserControl) == L"Admin" &&
+            Shown(GetDlgItem(window, kGrabberConnectControl)) && Shown(GetDlgItem(window, kDevicePageControl)),
+            "The Calibrate page should show the grabber login and the NDI web setting button.");
+    Require(std::none_of(g_pageControls.begin(), g_pageControls.end(),
+                         [](HWND control) { return Shown(control) && ControlText(control) == L"Read settings"; }) &&
+            std::any_of(g_layout.cards.begin(), g_layout.cards.end(),
+                        [](const UiCard& card) { return card.title == L"NDI device"; }),
+            "The NDI device card should not contain a Read settings button.");
+    Require(!IsWindowEnabled(GetDlgItem(window, kCalManualControl)) && !IsWindowEnabled(g_calBrightnessSlider),
+            "The calibration controls should be locked until the grabber is connected.");
+    Click(window, kCalBrightnessPlus);
+    Require(g_calBrightness == 1 && ControlText(g_calBrightnessEdit) == L"1" && SliderValue(g_calBrightnessSlider) == 1,
+            "The brightness + button did not update the value, box and slider.");
+    SetWindowTextW(g_calContrastEdit, L"300");
+    Require(g_calContrast == grabber::kMaxContrast && SliderValue(g_calContrastSlider) == grabber::kMaxContrast,
+            "A contrast typed above the range was not limited.");
+    SliderSet(g_calContrastSlider, 120, true);
+    Require(g_calContrast == 120 && ControlText(g_calContrastEdit) == L"120",
+            "Moving the contrast slider did not update the value and box.");
+    Click(window, kCalResetControl);
+    Require(g_calBrightness == 0 && g_calContrast == 100 && ControlText(g_calContrastEdit) == L"100",
+            "Reset to defaults did not restore brightness 0 and contrast 100.");
+    Click(window, kCalPickBlackControl);
+    Require(g_pickMode == PickMode::Black, "Pick black point did not start picking.");
+    Click(window, kRailControl + static_cast<int>(Page::Settings));
+    Require(g_page == Page::Settings && g_pickMode == PickMode::None && !g_calSession.worker.joinable(),
+            "Leaving the Calibrate page did not stop picking and the calibration video.");
 
     g_networkUp = false;
     Require(CurrentBadge().text == L"NO NETWORK CONNECTION" && AccentColor() == kOrangeColor,
@@ -1092,14 +1480,18 @@ void CheckUserInterface() {
 
     g_recording = true;
     EnableRecordingControls(false);
-    Require(g_page == Page::Record && !IsWindowEnabled(g_railControls[static_cast<size_t>(Page::Settings)]),
-            "Recording should lock the Settings page.");
+    Require(g_page == Page::Record && !IsWindowEnabled(g_railControls[static_cast<size_t>(Page::Settings)]) &&
+            !IsWindowEnabled(g_railControls[static_cast<size_t>(Page::Calibrate)]),
+            "Recording should lock the Settings and Calibrate pages.");
     Click(window, kRailControl + static_cast<int>(Page::Settings));
     Require(g_page == Page::Record, "The locked Settings page opened during recording.");
+    Click(window, kRailControl + static_cast<int>(Page::Calibrate));
+    Require(g_page == Page::Record, "The locked Calibrate page opened during recording.");
     g_recording = false;
     EnableRecordingControls(true);
-    Require(IsWindowEnabled(g_railControls[static_cast<size_t>(Page::Settings)]),
-            "The Settings page was not unlocked after recording.");
+    Require(IsWindowEnabled(g_railControls[static_cast<size_t>(Page::Settings)]) &&
+            IsWindowEnabled(g_railControls[static_cast<size_t>(Page::Calibrate)]),
+            "The Settings and Calibrate pages were not unlocked after recording.");
     ClearPrivacyMasks();
     DestroyWindow(window);
 }
@@ -1127,6 +1519,7 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if (argc > 1 && std::string(argv[1]) == "--ui") {
+                CheckRecordingFileSize(temp);
                 CheckUserInterface();
                 MFShutdown();
                 std::cout << "User interface checks passed.\n";
@@ -1157,6 +1550,12 @@ int main(int argc, char** argv) {
                 std::cout << "Privacy mask frame checks passed.\n";
                 return 0;
             }
+            if (argc > 1 && std::string(argv[1]) == "--calibration") {
+                CheckGrabberAndCalibration();
+                MFShutdown();
+                std::cout << "Grabber protocol and calibration checks passed.\n";
+                return 0;
+            }
             if (argc > 1 && std::string(argv[1]) == "--lagarith") {
                 HIC codec = ICOpen(ICTYPE_VIDEO, kLagarithFourCC, ICMODE_COMPRESS);
                 if (!codec) {
@@ -1184,54 +1583,6 @@ int main(int argc, char** argv) {
                 std::cout << "MP4 bitrate configuration check passed.\n";
                 return 0;
             }
-            if (argc > 1 && std::string(argv[1]) == "--hevc") {
-                MFT_REGISTER_TYPE_INFO outputInfo{MFMediaType_Video, MFVideoFormat_HEVC};
-                IMFActivate** encoders = nullptr;
-                UINT32 encoderCount = 0;
-                CheckHResult(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL,
-                                       nullptr, &outputInfo, &encoders, &encoderCount),
-                             L"Enumerating HEVC encoders");
-                for (UINT32 i = 0; i < encoderCount; ++i) encoders[i]->Release();
-                CoTaskMemFree(encoders);
-                if (!encoderCount) {
-                    MFShutdown();
-                    std::cout << "HEVC encoding check skipped: no HEVC encoder is installed.\n";
-                    return 77;
-                }
-                constexpr int width = 1280;
-                constexpr int height = 720;
-                std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4, 128);
-                NDIlib_video_frame_v2_t frame;
-                frame.xres = width;
-                frame.yres = height;
-                frame.FourCC = NDIlib_FourCC_video_type_BGRX;
-                frame.frame_rate_N = 30;
-                frame.frame_rate_D = 1;
-                frame.line_stride_in_bytes = width * 4;
-                frame.p_data = pixels.data();
-                const auto path = temp.File(L"hevc.mp4");
-                {
-                    Mp4Writer writer(path, frame, true);
-                    for (int i = 0; i < 30; ++i) writer.Write(frame);
-                    writer.Finish();
-                }
-                ComPtr<IMFSourceReader> reader;
-                CheckHResult(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &reader),
-                             L"Opening HEVC test recording");
-                ComPtr<IMFMediaType> type;
-                CheckHResult(reader->GetNativeMediaType(
-                    static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), 0, &type),
-                    L"Reading HEVC test format");
-                GUID subtype{};
-                CheckHResult(type->GetGUID(MF_MT_SUBTYPE, &subtype), L"Reading HEVC subtype");
-                Require(subtype == MFVideoFormat_HEVC, "MP4 is not encoded as HEVC.");
-                reader.Reset();
-                CheckQueuedFrameRate(temp.File(L"frame-rate.mp4"),
-                                     RecordingFormat::HevcMp4, FrameRate{15, 2});
-                MFShutdown();
-                std::cout << "HEVC encoding check passed.\n";
-                return 0;
-            }
             constexpr int width = 96;
             constexpr int height = 64;
             constexpr int stride = width * 4 + 16;
@@ -1255,6 +1606,7 @@ int main(int argc, char** argv) {
             const auto preview = MakePreviewFrame(frame);
             CheckWindowTitle();
             CheckOutputCollisions(temp);
+            CheckDroppedFrameReport(temp);
             Require(!ParseBitrate(L"").has_value() &&
                     ParseBitrate(L"1") == 1'000'000u &&
                     ParseBitrate(L"1000") == 1'000'000'000u,
@@ -1305,6 +1657,7 @@ int main(int argc, char** argv) {
                 writer.Finish();
             }
             CheckAvi(aviPath, static_cast<size_t>(width) * height * 4, width * 4);
+            CheckOpenDmlAvi(temp.File(L"opendml.avi"), frame);
             CheckQueueOverflowDrain(temp.File(L"overflow.avi"));
 
             RecordingOptions configuredMp4;
