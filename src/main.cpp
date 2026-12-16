@@ -1,4 +1,4 @@
-#define NOMINMAX
+﻿#define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
@@ -115,6 +115,8 @@ constexpr int kSourceListControl = 1030;
 constexpr int kCustomFrameRateControl = 1031;
 constexpr int kCustomBitrateControl = 1032;
 constexpr int kOpenFolderControl = 1033;
+constexpr int kDeveloperModeControl = 1034;
+constexpr int kDurationControl = 1035;
 // Grabber login (User, Password, Connect) and the other Calibrate page controls.
 constexpr int kGrabberUserControl = 1301;
 constexpr int kGrabberPasswordControl = 1302;
@@ -275,6 +277,13 @@ HWND g_calContrastSlider = nullptr;
 // The MP4 bitrate is a custom value typed by the user rather than a preset.
 bool g_customBitrate = false;
 bool g_monochromePreview = kDefaultColor == kColorMonochrome;
+bool g_developerMode = false;
+constexpr std::array<ULONGLONG, 6> kRecordingDurationsMs{{0, 30000, 60000, 300000, 600000, 1800000}};
+constexpr std::array<const wchar_t*, 6> kRecordingDurationLabels{{
+    L"No limit", L"30 seconds", L"1 minute", L"5 minutes", L"10 minutes", L"30 minutes"
+}};
+size_t g_durationSelection = 0;
+ULONGLONG g_activeDurationMs = 0;
 constexpr size_t kMaxPrivacyMasks = 5;
 std::vector<PrivacyMask> g_privacyMasks;
 std::optional<PrivacyMask> g_dragPrivacyMask;
@@ -2992,6 +3001,19 @@ DiskStatus CurrentDiskStatus() {
     return status;
 }
 
+void ApplyUserRecordingSettings() {
+    SendMessageW(g_formatControl, CB_SETCURSEL, kDefaultFormat, 0);
+    SendMessageW(g_frameRateControl, CB_SETCURSEL, kDefaultFrameRate, 0);
+    SendMessageW(g_colorControl, CB_SETCURSEL, kDefaultColor, 0);
+    g_monochromePreview = true;
+    g_otherFormatsOpen = false;
+    g_otherFpsOpen = false;
+    UpdatePathExtension();
+    UpdateCompressionControls();
+    UpdateFrameRateControls();
+    InvalidateRect(g_previewControl, nullptr, FALSE);
+}
+
 void StartRecording() {
     if (g_drawingPrivacyMask) {
         g_drawingPrivacyMask = false;
@@ -3033,6 +3055,7 @@ void StartRecording() {
         return;
     }
 
+    if (!g_developerMode) ApplyUserRecordingSettings();
     RecordingOptions options;
     options.source = g_sources[static_cast<size_t>(selection)];
     options.privacyMasks = g_privacyMasks;
@@ -3100,6 +3123,7 @@ void StartRecording() {
     g_recordStart.store(0);
     g_recordEnd.store(0);
     g_droppedFrames.store(0);
+    g_activeDurationMs = g_developerMode ? kRecordingDurationsMs[g_durationSelection] : 0;
     UpdateRecordingTimer();
     g_recordingPath = options.path;
     g_recording = true;
@@ -3135,6 +3159,10 @@ void StopRecording() {
     if (g_closing.load() && g_worker.joinable()) {
         g_worker.join();
     }
+}
+
+bool RecordingDurationReached(ULONGLONG start, ULONGLONG now, ULONGLONG duration) {
+    return duration != 0 && start != 0 && now >= start && now - start >= duration;
 }
 
 void WriteLagarithDefaults() {
@@ -3179,6 +3207,7 @@ void RestoreDefaultSettings() {
         L"Bitrate:\t\tAuto, variable off\n"
         L"Record FPS:\t15 FPS\n"
         L"Color:\t\tMonochrome 8-bit (green channel)\n"
+        L"Auto stop:\tNo limit\n"
         L"Lagarith:\t\tMultithreading and Suggest RGB on, mode RGB\n\n"
         L"The save folder and file name are not changed.";
     if (MessageBoxW(g_window, question.c_str(), kAppName, MB_YESNO | MB_ICONQUESTION) != IDYES) {
@@ -3200,6 +3229,8 @@ void RestoreDefaultSettings() {
 
     g_otherFormatsOpen = false;
     g_otherFpsOpen = false;
+    g_durationSelection = 0;
+    SetWindowTextW(GetDlgItem(g_window, kDurationControl), L"Auto stop: No limit");
     SendMessageW(g_formatControl, CB_SETCURSEL, kDefaultFormat, 0);
     UpdatePathExtension();
     g_customBitrate = false;
@@ -4716,6 +4747,7 @@ bool OtherSegmentOpen(int group) {
 
 // A choice is listed when it is the default, the "Other" button is open, or it is the active choice.
 bool SegmentListed(int group, int index) {
+    if (!g_developerMode && index == kOtherSegment) return false;
     if (index == kOtherSegment) return true;
     if (group == kSegmentFormat) {
         return index == kFormatLagarith || g_otherFormatsOpen ||
@@ -4742,6 +4774,7 @@ bool SegmentSelected(int group, int index) {
 }
 
 void SelectSegment(int group, int index) {
+    if (!g_developerMode || g_recording) return;
     if (index == kOtherSegment) {
         const bool format = group == kSegmentFormat;
         bool& open = format ? g_otherFormatsOpen : g_otherFpsOpen;
@@ -4828,10 +4861,12 @@ void EnableRecordingControls(bool enabled) {
                          GetDlgItem(g_window, kApplyIpControl), g_groupsControl,
                          GetDlgItem(g_window, kApplyGroupsControl), GetDlgItem(g_window, kDefaultGroupsControl),
                          g_pathControl, GetDlgItem(g_window, kBrowseControl),
-                         GetDlgItem(g_window, kDefaultSettingsControl)}) {
+                         GetDlgItem(g_window, kDefaultSettingsControl),
+                         GetDlgItem(g_window, kDeveloperModeControl),
+                         GetDlgItem(g_window, kDurationControl)}) {
         EnableWindow(control, enabled);
     }
-    for (HWND segment : g_segmentControls) EnableWindow(segment, enabled);
+    for (HWND segment : g_segmentControls) EnableWindow(segment, enabled && g_developerMode);
     EnableWindow(g_railControls[static_cast<size_t>(Page::Settings)], enabled);
     EnableWindow(g_railControls[static_cast<size_t>(Page::Calibrate)], enabled);
     if (PageLocked(g_page)) {
@@ -4846,6 +4881,55 @@ void EnableRecordingControls(bool enabled) {
     for (HWND rail : g_railControls) InvalidateRect(rail, nullptr, FALSE);
     InvalidateRect(g_recordControl, nullptr, FALSE);
     InvalidateChrome();
+}
+
+void SetDeveloperMode(bool enabled) {
+    if (g_recording) return;
+    g_developerMode = enabled;
+    if (!enabled) {
+        g_durationSelection = 0;
+        SetWindowTextW(GetDlgItem(g_window, kDurationControl), L"Auto stop: No limit");
+        ApplyUserRecordingSettings();
+    }
+    SendMessageW(GetDlgItem(g_window, kDeveloperModeControl), BM_SETCHECK,
+                 enabled ? BST_CHECKED : BST_UNCHECKED, 0);
+    EnableRecordingControls(true);
+    LayoutControls(g_window);
+    for (HWND rail : g_railControls) InvalidateRect(rail, nullptr, FALSE);
+    InvalidateChrome();
+}
+
+void ChooseRecordingDuration() {
+    if (!g_developerMode || g_recording) return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu) {
+        SetStatus(L"Could not open the recording duration menu.");
+        return;
+    }
+    bool populated = true;
+    for (size_t i = 0; i < kRecordingDurationLabels.size(); ++i) {
+        if (!AppendMenuW(menu, MF_STRING | (i == g_durationSelection ? MF_CHECKED : 0),
+                         static_cast<UINT_PTR>(i + 1), kRecordingDurationLabels[i])) {
+            populated = false;
+            break;
+        }
+    }
+    if (!populated) {
+        DestroyMenu(menu);
+        SetStatus(L"Could not create the recording duration menu.");
+        return;
+    }
+    RECT button{};
+    GetWindowRect(GetDlgItem(g_window, kDurationControl), &button);
+    const UINT command = static_cast<UINT>(TrackPopupMenu(
+        menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY,
+        button.left, button.bottom, 0, g_window, nullptr));
+    DestroyMenu(menu);
+    if (command > 0 && command <= kRecordingDurationLabels.size()) {
+        g_durationSelection = command - 1;
+        const std::wstring text = L"Auto stop: " + std::wstring(kRecordingDurationLabels[g_durationSelection]);
+        SetWindowTextW(GetDlgItem(g_window, kDurationControl), text.c_str());
+    }
 }
 
 void SyncSourceList() {
@@ -5020,6 +5104,7 @@ void CreateControls(HWND window) {
     g_pageControls.push_back(g_previewControl);
     g_timerControl = CreateUiStatic(window, L"00:00:00", kTimerControl, g_fonts.timer, kWindowColor, SS_CENTER);
     g_recordControl = CreateUiButton(window, L"Start recording", kRecordControl, ButtonKind::Record, kWindowColor);
+    CreateUiButton(window, L"Auto stop: No limit", kDurationControl, ButtonKind::Normal, kWindowColor);
 
     // Source page
     g_discoveryIpControl = CreateUiEdit(window, g_ndiSettings.deviceIp.c_str(), kDiscoveryIpControl, 45);
@@ -5059,6 +5144,9 @@ void CreateControls(HWND window) {
     g_customFrameRateControl = CreateUiEdit(window, kDefaultCustomFrameRate, kCustomFrameRateControl, 16);
     CreateSegments(window, kSegmentColor, {{L"Source", 0}, {L"Monochrome", kColorMonochrome}});
     CreateUiButton(window, L"Default settings", kDefaultSettingsControl, ButtonKind::Ghost, kWindowColor);
+    const HWND developer = CreateUiButton(window, L"Developer mode", kDeveloperModeControl,
+                                           ButtonKind::Check, kWindowColor);
+    SetWindowLongPtrW(developer, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CheckProcedure));
 
     // Preview tools on the Settings page
     g_privacyMaskControl = CreateUiButton(window, L"Draw mask", kPrivacyMaskControl, ButtonKind::Normal, kCardColor);
@@ -5109,6 +5197,7 @@ void CreateControls(HWND window) {
     RefreshLagarithOptions();
     UpdatePrivacyMaskControls();
     UpdateCalibrationControls();
+    EnableRecordingControls(true);
 }
 
 int SideWidth(int available) {
@@ -5189,6 +5278,7 @@ void LayoutControls(HWND window) {
 
     switch (g_page) {
     case Page::Record: {
+        if (g_developerMode) button(kDurationControl, {right - 190, kHeaderHeight + 4, right, top - 4});
         const int side = SideWidth(right - left);
         const int sideGap = side ? 8 : 0;
         layout.splitterVisible = true;
@@ -5326,9 +5416,10 @@ void LayoutControls(HWND window) {
         label(L"Blank IP = automatic discovery only", {device.left + 160, device.top + 143, device.right - 12,
               device.bottom - 4}, g_fonts.note, kMutedColor, DT_LEFT | DT_WORDBREAK);
 
+        button(kDeveloperModeControl, {l0 + 8, sBottom - 70, l1, sBottom - 42});
         button(kDefaultSettingsControl, {l0, sBottom - 34, l1, sBottom});
 
-        const RECT source = card({l0, device.bottom + gap, l1, sBottom - 34 - gap}, L"Source");
+        const RECT source = card({l0, device.bottom + gap, l1, sBottom - 70 - gap}, L"Source");
         layout.sourceHint = {source.left + 16, source.top + 10, source.right - 16, source.top + 30};
         place(g_sourceListControl, {source.left + 16, source.top + 34, source.right - 16, source.top + 68});
         layout.sourceInfo = {source.left + 16, source.top + 76, source.right - 16, source.bottom - 50};
@@ -5508,7 +5599,8 @@ void DrawUiButton(const DRAWITEMSTRUCT& item) {
             const RECT bar{rect.left, rect.top, rect.left + 3, rect.bottom};
             FillColor(dc, bar, AccentColor());
         }
-        const COLORREF color = disabled ? RGB(85, 85, 85) : (selected ? RGB(255, 255, 255) : RGB(170, 170, 170));
+        const COLORREF color = disabled ? RGB(85, 85, 85) :
+            (selected ? RGB(255, 255, 255) : RGB(170, 170, 170));
         DrawRailIcon(dc, button.index, (rect.left + rect.right) / 2, rect.top + 28, color);
         const RECT caption{rect.left, rect.top + 52, rect.right, rect.bottom - 2};
         DrawTextIn(dc, text, caption, g_fonts.rail, color, DT_CENTER | DT_TOP | DT_SINGLELINE);
@@ -5589,10 +5681,10 @@ void DrawUiButton(const DRAWITEMSTRUCT& item) {
     case ButtonKind::Segment: {
         const bool on = SegmentSelected(button.group, button.index);
         const bool open = button.index == kOtherSegment && OtherSegmentOpen(button.group);
-        const COLORREF fill = disabled ? RGB(23, 23, 23) :
+        const COLORREF fill = disabled ? (on ? kSelectedColor : RGB(23, 23, 23)) :
             (on ? kSelectedColor : (pressed ? RGB(45, 45, 45) : (open ? RGB(58, 58, 58) : RGB(34, 34, 34))));
-        const COLORREF border = disabled ? RGB(40, 40, 40) : (on ? RGB(42, 122, 146) : RGB(51, 51, 51));
-        const COLORREF color = disabled ? RGB(85, 85, 85) : (on ? kSelectedTextColor : RGB(187, 187, 187));
+        const COLORREF border = on ? RGB(42, 122, 146) : (disabled ? RGB(40, 40, 40) : RGB(51, 51, 51));
+        const COLORREF color = on ? kSelectedTextColor : (disabled ? RGB(85, 85, 85) : RGB(187, 187, 187));
         FillColor(dc, rect, fill);
         FrameColor(dc, rect, border);
         const UINT textFormat = button.group == kSegmentFormat
@@ -5977,6 +6069,11 @@ void PaintMainWindow(HWND window, HDC target, const RECT& dirty) {
     const HGDIOBJ oldBitmap = SelectObject(dc, bitmap);
     FillColor(dc, client, kWindowColor);
     FillColor(dc, g_layout.rail, kRailColor);
+    if (g_developerMode) {
+        const int helpTop = g_layout.rail.bottom - kRailButtonHeight - 8;
+        const RECT developer{g_layout.rail.left, helpTop - 50, g_layout.rail.right, helpTop - 8};
+        DrawTextIn(dc, L"Developer\nmode", developer, g_fonts.bold, kRedColor, DT_CENTER | DT_VCENTER);
+    }
     for (const auto& card : g_layout.cards) PaintCard(dc, card);
     for (const auto& field : g_layout.fields) PaintField(dc, field.first, field.second);
     for (const auto& label : g_layout.labels) DrawTextIn(dc, label.text, label.rect, label.font, label.color, label.format);
@@ -6146,6 +6243,12 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             InvalidateRect(window, nullptr, FALSE);
         } else if (wParam == 2) {
             UpdateRecordingTimer();
+            const ULONGLONG start = g_recordStart.load();
+            if (g_recording && !g_stopRequested.load() && !g_recordEnd.load() &&
+                RecordingDurationReached(start, GetTickCount64(), g_activeDurationMs)) {
+                StopRecording();
+                SetStatus(L"Recording duration reached. Saving video...");
+            }
             UpdateStreamInformation();
             UpdateConnectionState();
             InvalidateRect(g_previewControl, nullptr, FALSE);
@@ -6251,6 +6354,12 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             return 0;
         case kDefaultSettingsControl:
             RestoreDefaultSettings();
+            return 0;
+        case kDeveloperModeControl:
+            SetDeveloperMode(!g_developerMode);
+            return 0;
+        case kDurationControl:
+            ChooseRecordingDuration();
             return 0;
         case kPrivacyMaskControl:
             if (g_drawingPrivacyMask) {

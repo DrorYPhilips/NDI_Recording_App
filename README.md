@@ -60,10 +60,20 @@ the left switches between three pages:
 - **Settings**: the NDI settings (NDI device IP and groups), the source list
   and status, a preview for drawing
   privacy masks, the output file, the format, bitrate,
-  Record FPS and color options, the Lagarith codec settings and
-  **Default settings**. Only AVI (compressed Lagarith) and 15 FPS are listed at
-  first; **Other formats** and **Other FPS** show the remaining choices and
-  report that they are unsupported for mode detection.
+  Record FPS and color options, the Lagarith codec settings, **Developer mode**
+  and **Default settings**.
+
+The app always starts in **User mode**, which locks recording to AVI (compressed
+Lagarith), 15 FPS and monochrome. Enable **Developer mode** on Settings to change
+the format, FPS and color; a red "Developer mode" label appears above Help. **Other formats**
+and **Other FPS** reveal additional choices that are unsupported for mode
+detection. Returning to User mode resets those recording choices; enabling
+Developer mode again keeps the User settings until changed.
+
+In Developer mode, **Auto stop** on the Record page offers no limit (default),
+30 seconds, 1, 5, 10 or 30 minutes. The limit starts with the first recorded
+video frame and stops recording automatically; saving can take longer. The
+selection is locked while recording and resets to no limit in User mode.
 
 The line under the header and its badge show the state: green READY, amber NO
 SOURCE, red RECORDING, amber SAVING VIDEO... (after Stop, until the file is
@@ -104,7 +114,7 @@ folders and registers them.
 **Default settings** restores the built-in defaults: NDI device IP
 `172.22.2.2`, NDI groups `Public,Intrasight_Plus,IntraSight`, format AVI
 (compressed Lagarith), bitrate Auto with Variable off, Record FPS 15, color Monochrome
-8-bit (green channel). The same values are used on first start. It also writes
+8-bit (green channel), and auto stop No limit. The same values are used on first start. It also writes
 the default Lagarith codec options to `HKCU\Software\Lagarith`: Enable Null
 Frames off, Always Suggest RGB for Output on, Use Multithreading on, Prevent
 Upsampling When Decoding off, Mode RGB. These options are per user and apply

@@ -92,11 +92,14 @@
 
 <section id="settings">
   <h2>3. Recording settings</h2>
-  <p>Click <span class="ui">Settings</span> in the icon rail. <span class="ui">Save to</span> is on the left; <span class="ui">Grabber login</span> (used only by the Calibrate page), <span class="ui">Format</span>, <span class="ui">Record FPS</span> and <span class="ui">Color</span> are in the panels under the preview. The selected option in each group is highlighted.</p>
+  <p>Click <span class="ui">Settings</span> in the icon rail. <span class="ui">Save to</span>, <span class="ui">Format</span>, <span class="ui">Record FPS</span> and <span class="ui">Color</span> are below the preview. The selected option in each group is highlighted.</p>
   <figure>
     <img src="images/settings.png" alt="Settings page: NDI device, source, Save to, preview, grabber login, format, Record FPS and color">
     <figcaption>Figure 2 – The Settings page with the default settings: AVI (compressed Lagarith), 15 FPS, monochrome. The <span class="ui">Grabber login</span> card is used by the Calibrate page (see <a href="#calibrate">Calibrating the grabber video</a>).</figcaption>
   </figure>
+
+  <h3>User and Developer modes</h3>
+  <p>The app always starts in <b>User mode</b>: recordings use AVI (compressed Lagarith), 15 FPS and monochrome. These choices are locked. Enable <span class="ui">Developer mode</span> on Settings to change the format, frame rate and color; a red <b>Developer mode</b> label appears in the icon rail above <span class="ui">Help</span>. <span class="ui">Other formats</span> and <span class="ui">Other FPS</span> reveal additional options unsupported for mode detection. Turning Developer mode off restores the User mode choices; turning it on again keeps those choices until you change them.</p>
 
   <h3>Save to</h3>
   <p>Each recording gets an automatic file name from the date and time it starts, in the format <code>Rec_ddmmyy_HHMM</code>. For example, <code>Rec_231126_1036.avi</code> is 23.11.26 at 10:36. The file is saved in the folder shown in <span class="ui">Save to</span>; click <span class="ui">Browse...</span> to choose a different folder. If the file name has no folder, the file is saved in the folder the app was started from. The file extension follows the selected format (<code>.mp4</code> or <code>.avi</code>).</p>
@@ -132,7 +135,7 @@
   </table>
 
   <h3>Default settings</h3>
-  <p><span class="ui">Default settings</span>, at the bottom of the left column of the Settings page, restores the built-in defaults after you confirm: NDI device IP <code>172.22.2.2</code>, NDI groups <code>Public,Intrasight_Plus,IntraSight</code>, format AVI (compressed Lagarith), bitrate Auto with Variable off, Record FPS 15, color Monochrome 8-bit (green channel), and the Lagarith codec options (Enable Null Frames off, Always Suggest RGB for Output on, Use Multithreading on, Prevent Upsampling When Decoding off, Mode RGB). The save folder and file name are not changed.</p>
+  <p><span class="ui">Default settings</span>, at the bottom of the left column of the Settings page, restores the built-in defaults after you confirm: NDI device IP <code>172.22.2.2</code>, NDI groups <code>Public,Intrasight_Plus,IntraSight</code>, format AVI (compressed Lagarith), bitrate Auto with Variable off, Record FPS 15, color Monochrome 8-bit (green channel), auto stop No limit, and the Lagarith codec options (Enable Null Frames off, Always Suggest RGB for Output on, Use Multithreading on, Prevent Upsampling When Decoding off, Mode RGB). The save folder and file name are not changed.</p>
   <div class="note">The Settings page is locked while recording. Stop the recording first.</div>
 </section>
 
@@ -155,6 +158,7 @@
 
 <section id="record">
   <h2>5. Recording a video</h2>
+  <p>In Developer mode, <span class="ui">Auto stop</span> on the Record page offers No limit (the default), 30 seconds, 1, 5, 10 or 30 minutes. The limit starts when the first video frame is recorded; recording stops automatically when it expires, and saving may take longer. The selection cannot be changed while recording and resets to No limit when returning to User mode.</p>
   <ol>
     <li>Choose the source and settings as described above. If needed, add privacy masks before recording and check that they fully cover the private information in the preview.</li>
     <li>On the <span class="ui">Record</span> page, click the round red button (<span class="ui">Start recording</span>). The state line, badge and preview border turn red, the timer starts, and the Settings and Calibrate pages are locked.</li>
@@ -235,7 +239,7 @@
     <tr><td>Badge shows NO SOURCE, or the source is not in the list</td><td>Open the <span class="ui">Settings</span> page and click <span class="ui">Refresh</span>. For NDI on another subnet, enter its IP and click <span class="ui">Apply IP</span>. Check the NDI groups, that the device is sending NDI, and that the PC and the device are on a reachable network.</td></tr>
     <tr><td>"Enter a numeric IPv4 or IPv6 address"</td><td>Use a numeric address such as <code>192.168.1.20</code>, not a host name.</td></tr>
     <tr><td>Bitrate or Custom FPS error</td><td>A custom bitrate must be 1–1000 Mbps; Custom FPS must be 1–85.</td></tr>
-    <tr><td>"Lagarith unavailable"</td><td>Install the Lagarith codec from the <code>lagarith</code> folder, or choose another format.</td></tr>
+    <tr><td>"Lagarith unavailable"</td><td>Install the Lagarith codec from the <code>lagarith</code> folder, or enable Developer mode to choose another format.</td></tr>
     <tr><td>Recording drops frames or stutters</td><td>Check the <span class="ui">Dropped frames</span> value and the meter bar for CPU, disk and GPU load. Use MP4, a lower Record FPS, or save to a faster local disk. Check the network between the NDI device and the PC. See the <code>.txt</code> report saved beside the video.</td></tr>
   </table>
 </section>

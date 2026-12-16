@@ -1382,6 +1382,16 @@ void CheckUserInterface() {
     Require(!Shown(g_grabberUserControl) && !Shown(g_grabberPasswordControl) &&
             !Shown(GetDlgItem(window, kGrabberConnectControl)) && !Shown(g_calPreviewControl),
             "The Settings page should not show the grabber login.");
+    Require(!g_developerMode && Shown(GetDlgItem(window, kDeveloperModeControl)) &&
+            !IsWindowEnabled(GetDlgItem(window, kSegmentControl + kSegmentColor * 10)) &&
+            !Shown(GetDlgItem(window, kSegmentControl + kSegmentFormat * 10 + kOtherSegment)),
+            "User mode should lock recording choices and hide the other formats button.");
+    Click(window, kSegmentControl + kSegmentColor * 10);
+    Require(SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == kDefaultColor,
+            "User mode must reject changes to the recording color.");
+    Click(window, kDeveloperModeControl);
+    Require(g_developerMode && IsWindowEnabled(GetDlgItem(window, kSegmentControl + kSegmentColor * 10)),
+            "Developer mode did not enable recording choices.");
 
     g_connectAttempted = true;  // keeps the check off the network
     Click(window, kRailControl + static_cast<int>(Page::Calibrate));
@@ -1457,6 +1467,53 @@ void CheckUserInterface() {
     Require(SendMessageW(g_variableBitrateControl, BM_GETCHECK, 0, 0) != variable,
             "The variable bitrate box did not toggle.");
 
+    Click(window, kRailControl + static_cast<int>(Page::Record));
+    Require(Shown(GetDlgItem(window, kDurationControl)) &&
+            ControlText(GetDlgItem(window, kDurationControl)) == L"Auto stop: No limit",
+            "Developer mode should show the unlimited-by-default recording timer.");
+    Require(!RecordingDurationReached(0, 50000, 30000) &&
+            !RecordingDurationReached(1000, 30999, 30000) &&
+            RecordingDurationReached(1000, 31000, 30000) &&
+            !RecordingDurationReached(1000, 999999, 0),
+            "The recording duration threshold or unlimited mode is incorrect.");
+    const std::array<ULONGLONG, 6> expectedDurations{{0, 30000, 60000, 300000, 600000, 1800000}};
+    Require(kRecordingDurationsMs == expectedDurations, "The available recording durations are incorrect.");
+    for (size_t i = 1; i < expectedDurations.size(); ++i) {
+        Require(!RecordingDurationReached(1000, 1000 + expectedDurations[i] - 1, kRecordingDurationsMs[i]) &&
+                RecordingDurationReached(1000, 1000 + expectedDurations[i], kRecordingDurationsMs[i]),
+                "A recording duration did not stop at its selected threshold.");
+    }
+    g_recording = true;
+    g_stopRequested.store(false);
+    g_recordStart.store(GetTickCount64() - 30000);
+    g_recordEnd.store(0);
+    g_activeDurationMs = 30000;
+    EnableRecordingControls(false);
+    Require(!IsWindowEnabled(GetDlgItem(window, kDurationControl)),
+            "The recording duration should be locked during recording.");
+    SendMessageW(window, WM_TIMER, 2, 0);
+    Require(g_stopRequested.load() && g_recordEnd.load() != 0,
+            "The selected duration did not stop the recording.");
+    g_recording = false;
+    g_stopRequested.store(false);
+    g_recordStart.store(0);
+    g_recordEnd.store(0);
+    g_activeDurationMs = 0;
+    EnableWindow(g_recordControl, TRUE);
+    EnableRecordingControls(true);
+    Click(window, kRailControl + static_cast<int>(Page::Settings));
+    g_durationSelection = 3;
+    Click(window, kDeveloperModeControl);
+    Require(!g_developerMode && g_durationSelection == 0 &&
+            SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0) == kDefaultFormat &&
+            SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) == kDefaultFrameRate &&
+            SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == kDefaultColor &&
+            g_monochromePreview && ControlText(g_pathControl).find(L".avi") != std::wstring::npos,
+            "Returning to User mode did not enforce its recording settings.");
+    Click(window, kDeveloperModeControl);
+    Require(g_developerMode && SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) == kDefaultFrameRate &&
+            SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == kDefaultColor,
+            "Developer mode should keep the User mode settings until changed.");
     Click(window, kRailControl + static_cast<int>(Page::Record));
     const int before = Width(g_previewControl);
     const POINT grip{(g_layout.splitter.left + g_layout.splitter.right) / 2,
