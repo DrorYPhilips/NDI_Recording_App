@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NDI-Recorder – Signal Flow Block Diagrams</title>
+<style>
+  body { font-family: "Segoe UI", Arial, sans-serif; background: #f4f5f7; color: #222; margin: 0; padding: 24px 40px; }
+  h1 { margin-top: 0; }
+  section { background: #fff; border: 1px solid #d0d4da; border-radius: 8px; padding: 20px 24px; margin-bottom: 32px; page-break-inside: avoid; }
+  h2 { margin-top: 0; border-bottom: 2px solid #1e88c8; padding-bottom: 6px; }
+  .flow { display: flex; flex-wrap: wrap; align-items: stretch; gap: 0; margin: 16px 0; }
+  .col { display: flex; flex-direction: column; gap: 10px; }
+  .box { border: 2px solid #455a64; border-radius: 6px; padding: 8px 10px; min-width: 120px; max-width: 170px;
+         background: #eceff1; font-size: 13px; text-align: center; display: flex; flex-direction: column; justify-content: center; }
+  .box b { display: block; font-size: 14px; margin-bottom: 4px; }
+  .box small { color: #555; }
+  .hw { background: #e3f2fd; border-color: #1565c0; }
+  .ndi { background: #e8f5e9; border-color: #2e7d32; }
+  .thread { background: #fff8e1; border-color: #f9a825; }
+  .proc { background: #f3e5f5; border-color: #6a1b9a; }
+  .out { background: #fbe9e7; border-color: #bf360c; }
+  .opt { border-style: dashed; }
+  .arrow { align-self: center; font-size: 26px; color: #455a64; padding: 0 6px; }
+  .legend span { display: inline-block; padding: 2px 8px; margin-right: 8px; border: 2px solid; border-radius: 4px; font-size: 12px; }
+  table { border-collapse: collapse; margin-top: 12px; font-size: 13px; }
+  th, td { border: 1px solid #ccc; padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { background: #eceff1; }
+  .pix { display: inline-block; width: 26px; height: 18px; border: 1px solid #333; vertical-align: middle; font-size: 10px; text-align: center; line-height: 18px; color: #fff; }
+  code { background: #eef; padding: 0 3px; }
+  .note { font-size: 13px; color: #444; }
+  svg text { font-family: "Segoe UI", Arial, sans-serif; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>NDI-Recorder – Signal Flow Block Diagrams</h1>
+<p class="note">Based on <code>src\main.cpp</code> (<code>Record</code>, <code>WriteQueuedFrames</code>, <code>CreateWriter</code>,
+<code>FrameRateConverter</code>, <code>GreenToGrayWriter</code>, <code>PrivacyMaskWriter</code>, <code>AviWriter</code>, <code>Mp4Writer</code>).</p>
+<p class="legend">
+  <span style="border-color:#1565c0;background:#e3f2fd">Hardware / OS</span>
+  <span style="border-color:#2e7d32;background:#e8f5e9">NDI SDK</span>
+  <span style="border-color:#f9a825;background:#fff8e1">Threads / queue</span>
+  <span style="border-color:#6a1b9a;background:#f3e5f5">Processing</span>
+  <span style="border-color:#bf360c;background:#fbe9e7">Encoder / file</span>
+  <span style="border-color:#455a64;border-style:dashed">Optional stage</span>
+</p>
+
+<!-- ===================================================================== -->
+<section id="path">
+  <h2>1. Video signal path: network card → video file</h2>
+  <div class="flow">
+    <div class="box hw"><b>NDI source</b><small>Frame grabber / camera (e.g. PRO CONVERT) on the network</small></div>
+    <div class="arrow">→</div>
+    <div class="box hw"><b>Network card</b><small>Ethernet NIC, Windows TCP/UDP stack</small></div>
+    <div class="arrow">→</div>
+    <div class="box ndi"><b>NDI receiver</b><small><code>NDIlib_recv_create_v3</code><br>bandwidth highest, no fields<br>decodes NDI stream</small></div>
+    <div class="arrow">→</div>
+    <div class="box ndi"><b>Color format</b><small>Receiver delivers <b>BGRX/BGRA</b> 32-bit frames</small></div>
+    <div class="arrow">→</div>
+    <div class="box thread"><b>Capture thread</b><small><code>Record</code> loop:<br><code>NDIlib_recv_capture_v3</code> (250 ms)<br>counts dropped frames</small></div>
+    <div class="arrow">→</div>
+    <div class="box thread"><b>CopyCameraFrame</b><small>copy into <code>CameraFrame</code><br>+ sender timestamp</small></div>
+  </div>
+  <div class="flow">
+    <div class="arrow">↳</div>
+    <div class="box thread"><b>CameraQueue</b><small>FIFO, max 4 GB<br>full → stop + error</small></div>
+    <div class="arrow">→</div>
+    <div class="box thread"><b>Writer thread</b><small><code>WriteQueuedFrames</code><br>CaptureClock maps timestamps</small></div>
+    <div class="arrow">→</div>
+    <div class="box proc opt"><b>FrameRateConverter</b><small>only if Record FPS ≠ Source<br>(see diagram 3)</small></div>
+    <div class="arrow">→</div>
+    <div class="box proc opt"><b>PrivacyMaskWriter</b><small>fills mask rectangles with gray 128</small></div>
+    <div class="arrow">→</div>
+    <div class="box proc opt"><b>Monochrome</b><small>green → gray<br>(see diagram 2)</small></div>
+    <div class="arrow">→</div>
+    <div class="col">
+      <div class="box out"><b>AviWriter + Lagarith</b><small>VFW <code>ICCompress</code>, lossless</small></div>
+      <div class="box out"><b>AviWriter uncompressed</b><small>DIB 32-bit or 8-bit</small></div>
+      <div class="box out"><b>Mp4Writer</b><small>Media Foundation H.264 / HEVC</small></div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="col">
+      <div class="box out"><b>.avi</b><small>OpenDML (AVI 2.0)</small></div>
+      <div class="box out"><b>.mp4</b></div>
+    </div>
+  </div>
+  <p class="note">Side paths: the <b>preview</b> uses a separate NDI receiver (<code>Preview</code> thread, downscaled to ≤1280×720) and does not affect the file.
+  Status goes back to the UI only via <code>PostStatus</code>. Any error or Stop calls <code>StopQueue</code>; the writer drains the queue and finalizes the file.
+  Recording also stops automatically at &lt; 15 GB free disk or when the Developer-mode auto-stop time is reached.</p>
+</section>
+
+<!-- ===================================================================== -->
+<section id="color">
+  <h2>2. Color conversion</h2>
+  <p class="note">Every frame enters as BGRX (4 bytes per pixel: Blue, Green, Red, unused). What happens next depends on <b>Color</b> and <b>Format</b>.</p>
+
+  <h3>2a. Monochrome (User mode default) – Lagarith AVI or MP4</h3>
+  <div class="flow">
+    <div class="box ndi"><b>BGRX pixel</b>
+      <small><span class="pix" style="background:#1e3cff">B</span><span class="pix" style="background:#20b030">G</span><span class="pix" style="background:#d02020">R</span><span class="pix" style="background:#777">X</span></small></div>
+    <div class="arrow">→</div>
+    <div class="box proc"><b>GreenToGrayWriter</b><small>take <b>G</b> only<br>B = G = R = G, X = 255</small></div>
+    <div class="arrow">→</div>
+    <div class="box proc"><b>Gray BGRX pixel</b>
+      <small><span class="pix" style="background:#20b030">G</span><span class="pix" style="background:#20b030">G</span><span class="pix" style="background:#20b030">G</span><span class="pix" style="background:#999">FF</span></small></div>
+    <div class="arrow">→</div>
+    <div class="col">
+      <div class="box out"><b>Lagarith</b><small>compresses losslessly in its mode (default RGB)</small></div>
+      <div class="box out"><b>H.264 encoder</b><small>RGB32 → YUV (limited-range luma) inside Media Foundation</small></div>
+    </div>
+  </div>
+
+  <h3>2b. Monochrome – uncompressed AVI</h3>
+  <div class="flow">
+    <div class="box ndi"><b>BGRX frame</b><small>top-down rows</small></div>
+    <div class="arrow">→</div>
+    <div class="box proc"><b>AviWriter</b><small>keeps byte <b>G</b> (offset 1)<br>flips rows bottom-up<br>pads rows to ×4</small></div>
+    <div class="arrow">→</div>
+    <div class="box out"><b>8-bit DIB</b><small>256-entry gray palette<br>(i, i, i) – ¼ of the size</small></div>
+  </div>
+
+  <h3>2c. Source color</h3>
+  <div class="flow">
+    <div class="box ndi"><b>BGRX frame</b></div>
+    <div class="arrow">→</div>
+    <div class="col">
+      <div class="box out"><b>Uncompressed AVI</b><small>32-bit DIB, rows flipped bottom-up</small></div>
+      <div class="box out"><b>Lagarith AVI</b><small>32-bit input, codec mode (RGB/RGBA/YUY2/YV12)</small></div>
+      <div class="box out"><b>MP4</b><small>RGB32 input, encoder converts to YUV 4:2:0</small></div>
+    </div>
+  </div>
+  <table>
+    <tr><th>Stage</th><th>Order</th><th>Note</th></tr>
+    <tr><td>Privacy masks</td><td>1st (outermost writer)</td><td>Mask pixels set to (128,128,128) before any color change, so they stay gray in every mode.</td></tr>
+    <tr><td>Green → gray</td><td>2nd</td><td>Only green is used, intended for sync-on-green sources. Preview shows the same gray result.</td></tr>
+    <tr><td>Encoder</td><td>last</td><td>Lagarith is lossless; H.264/HEVC are lossy and use limited-range YUV.</td></tr>
+  </table>
+</section>
+
+<!-- ===================================================================== -->
+<section id="fps">
+  <h2>3. Frame rate conversion</h2>
+  <p class="note">Used when Record FPS is 30, 15, 7.5 or Custom (1–85). With <b>Source</b>, every frame is written directly with the source rate.
+  The converter works on a real-time timeline: output tick <i>n</i> is at <code>n × denominator / numerator</code> seconds after the first frame.</p>
+  <div class="flow">
+    <div class="box thread"><b>Frame from queue</b><small>+ arrival time</small></div>
+    <div class="arrow">→</div>
+    <div class="box thread"><b>CaptureClock</b><small>uses sender timestamp<br>(fallback: arrival time),<br>never goes backwards</small></div>
+    <div class="arrow">→</div>
+    <div class="box proc"><b>Hold previous frame</b><small>first frame → written as tick 0</small></div>
+    <div class="arrow">→</div>
+    <div class="box proc"><b>Tick loop</b><small>while next tick &lt; new frame time − tolerance:<br>write <b>previous</b> frame</small></div>
+    <div class="arrow">→</div>
+    <div class="box proc"><b>Replace previous</b><small>new frame becomes previous</small></div>
+    <div class="arrow">→</div>
+    <div class="box out"><b>Writer</b><small>stream rate = target FPS</small></div>
+  </div>
+  <p class="note">Tolerance = ½ source period when thinning (source faster than target), so small jitter doesn't shift a tick to a neighbouring frame.
+  At Stop, <code>Finish(stop time)</code> writes the remaining ticks so the file duration equals real recording time.</p>
+
+  <h3>Example timelines</h3>
+  <svg width="760" height="230" viewBox="0 0 760 230">
+    <text x="0" y="20" font-weight="bold">60 FPS source → 15 FPS (keep every 4th frame)</text>
+    <g>
+      <text x="0" y="50">source</text>
+      <g fill="#2e7d32">
+        <rect x="80" y="38" width="8" height="16"/><rect x="110" y="38" width="8" height="16"/><rect x="140" y="38" width="8" height="16"/><rect x="170" y="38" width="8" height="16"/>
+        <rect x="200" y="38" width="8" height="16"/><rect x="230" y="38" width="8" height="16"/><rect x="260" y="38" width="8" height="16"/><rect x="290" y="38" width="8" height="16"/>
+        <rect x="320" y="38" width="8" height="16"/><rect x="350" y="38" width="8" height="16"/><rect x="380" y="38" width="8" height="16"/><rect x="410" y="38" width="8" height="16"/>
+      </g>
+      <text x="0" y="85">output</text>
+      <g fill="#bf360c">
+        <rect x="80" y="73" width="8" height="16"/><rect x="200" y="73" width="8" height="16"/><rect x="320" y="73" width="8" height="16"/>
+      </g>
+      <g stroke="#bf360c" stroke-dasharray="3,2"><line x1="84" y1="54" x2="84" y2="73"/><line x1="204" y1="54" x2="204" y2="73"/><line x1="324" y1="54" x2="324" y2="73"/></g>
+    </g>
+    <text x="0" y="130" font-weight="bold">10 FPS source → 30 FPS (repeat each frame 3×)</text>
+    <g>
+      <text x="0" y="160">source</text>
+      <g fill="#2e7d32"><rect x="80" y="148" width="8" height="16"/><rect x="200" y="148" width="8" height="16"/><rect x="320" y="148" width="8" height="16"/></g>
+      <text x="90" y="160" fill="#2e7d32">A</text><text x="210" y="160" fill="#2e7d32">B</text><text x="330" y="160" fill="#2e7d32">C</text>
+      <text x="0" y="195">output</text>
+      <g fill="#bf360c">
+        <rect x="80" y="183" width="8" height="16"/><rect x="120" y="183" width="8" height="16"/><rect x="160" y="183" width="8" height="16"/>
+        <rect x="200" y="183" width="8" height="16"/><rect x="240" y="183" width="8" height="16"/><rect x="280" y="183" width="8" height="16"/>
+        <rect x="320" y="183" width="8" height="16"/>
+      </g>
+      <text x="80" y="215">A</text><text x="120" y="215">A</text><text x="160" y="215">A</text><text x="200" y="215">B</text><text x="240" y="215">B</text><text x="280" y="215">B</text><text x="320" y="215">C</text>
+    </g>
+    <text x="460" y="160" fill="#555">Dropped NDI frames work the same way:</text>
+    <text x="460" y="178" fill="#555">the previous frame is repeated, keeping</text>
+    <text x="460" y="196" fill="#555">real-time duration.</text>
+  </svg>
+</section>
+
+<!-- ===================================================================== -->
+<section id="arch">
+  <h2>4. Code architecture</h2>
+
+  <h3>4a. Source files and build targets</h3>
+  <div class="flow">
+    <div class="col">
+      <div class="box proc"><b>src\main.cpp</b><small>one anonymous namespace + <code>wWinMain</code><br>UI, capture, writers</small></div>
+      <div class="box proc"><b>src\grabber.h</b><small>Magewell login / brightness / contrast (WinHTTP)</small></div>
+      <div class="box proc"><b>app_version.h.in</b><small>APP_VERSION + build number</small></div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="col">
+      <div class="box out"><b>NDI-Recorder.exe</b><small>main.cpp + app.rc</small></div>
+      <div class="box thread"><b>ndi-recorder-tests.exe</b><small><code>#include "../src/main.cpp"</code><br>10 CTest modes</small></div>
+      <div class="box thread"><b>guide-screenshots.exe</b><small><code>#include "../src/main.cpp"</code><br>renders guide images</small></div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="col">
+      <div class="box ndi"><b>NDI 6 SDK</b><small>Processing.NDI.Lib.x64.dll</small></div>
+      <div class="box hw"><b>Windows APIs</b><small>Win32/GDI/GDI+, Media Foundation, VFW, PDH, WinHTTP</small></div>
+    </div>
+  </div>
+
+  <h3>4b. Threads</h3>
+  <div class="flow">
+    <div class="box hw"><b>UI thread</b><small><code>WindowProcedure</code><br>timers: 1.5 s (sources, disk), 250 ms (timer, auto-stop)</small></div>
+    <div class="arrow">⇄</div>
+    <div class="col">
+      <div class="box thread"><b>Record thread</b><small><code>Record</code>: NDI capture → <code>CameraQueue</code></small></div>
+      <div class="box thread"><b>Writer thread</b><small><code>WriteQueuedFrames</code>: queue → writer chain</small></div>
+      <div class="box thread"><b>Preview thread</b><small><code>PreviewSession</code> → <code>g_previewFrame</code> (mutex)</small></div>
+      <div class="box thread"><b>Calibrate thread</b><small>UYVY receiver, gray frame + histogram</small></div>
+      <div class="box thread"><b>Device thread</b><small>grabber HTTP → <code>kDeviceMessage</code></small></div>
+    </div>
+  </div>
+  <p class="note">Workers never touch controls: they post <code>kStatusMessage</code> / <code>kDeviceMessage</code> to the UI. Stop sets <code>g_stopRequested</code>; every stop/error path goes through <code>StopQueue</code>.</p>
+
+  <h3>4c. Writer class chain (decorators)</h3>
+  <div class="flow">
+    <div class="box proc"><b>FrameRateConverter</b><small>(not a VideoWriter; feeds the chain)</small></div>
+    <div class="arrow">→</div>
+    <div class="box proc opt"><b>PrivacyMaskWriter</b></div>
+    <div class="arrow">→</div>
+    <div class="box proc opt"><b>GreenToGrayWriter</b></div>
+    <div class="arrow">→</div>
+    <div class="col">
+      <div class="box out"><b>AviWriter</b><small>→ AviContainer (OpenDML)<br>optional Lagarith HIC</small></div>
+      <div class="box out"><b>Mp4Writer</b><small>IMFSinkWriter</small></div>
+    </div>
+  </div>
+  <p class="note">All implement <code>VideoWriter { Write(frame); Finish(); }</code>. <code>CreateWriter</code> builds the chain from <code>RecordingOptions</code> on the first frame.</p>
+
+  <h3>4d. UI structure</h3>
+  <div class="flow">
+    <div class="box hw"><b>Icon rail</b><small>Record / Calibrate / Settings / Help → <code>SetPage</code></small></div>
+    <div class="arrow">→</div>
+    <div class="box proc"><b>LayoutControls</b><small>places <code>g_pageControls</code> of the page, fills <code>g_layout</code></small></div>
+    <div class="arrow">→</div>
+    <div class="box proc"><b>PaintMainWindow</b><small>double-buffered header, cards, meters; <code>DrawUiButton</code> owner-draw</small></div>
+  </div>
+  <div class="flow">
+    <div class="box proc"><b>Option buttons</b><small>format / bitrate / FPS / color<br><code>SelectSegment</code> (Developer mode only)</small></div>
+    <div class="arrow">→</div>
+    <div class="box thread"><b>Hidden combo boxes</b><small>single source of truth</small></div>
+    <div class="arrow">→</div>
+    <div class="box thread"><b>StartRecording</b><small>User mode forces Lagarith / 15 FPS / mono<br>→ <code>RecordingOptions</code></small></div>
+    <div class="arrow">→</div>
+    <div class="box thread"><b>std::thread(Record)</b></div>
+  </div>
+  <p class="note">Settings persist in <code>settings.ini</code> next to the exe (<code>[NDI] DeviceIp</code>, <code>GroupsUtf16</code>). Developer mode is not saved; the app always starts in User mode.</p>
+</section>
+</body>
+</html>
