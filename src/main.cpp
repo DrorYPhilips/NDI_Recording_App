@@ -135,6 +135,7 @@ constexpr int kCalPickBlackControl = 1322;
 constexpr int kCalPickWhiteControl = 1323;
 constexpr int kCalManualControl = 1324;
 constexpr int kCalAutoControl = 1325;
+constexpr int kCalReadControl = 1326;
 constexpr int kCalApplyControl = 1327;
 constexpr int kCalSaveControl = 1328;
 constexpr UINT kDeviceMessage = WM_APP + 2;
@@ -177,8 +178,6 @@ constexpr bool kDefaultLagarithMultithread = true;
 constexpr bool kDefaultLagarithNoUpsample = false;
 constexpr wchar_t kDefaultLagarithMode[] = L"RGB";  // RGBA, RGB, YUY2 or YV12
 constexpr DWORD kLagarithFourCC = mmioFOURCC('L', 'A', 'G', 'S');
-// Fills the preview area around the video, so its edges stay visible when the video itself is black.
-constexpr COLORREF kVideoBackdropColor = RGB(44, 58, 78);
 
 enum class RecordingFormat {
     H264Mp4,
@@ -353,6 +352,8 @@ struct CameraFrame {
     int height = 0;
     int rateN = 0;
     int rateD = 0;
+    // Sender submission time in 100 ns units, or NDIlib_recv_timestamp_undefined.
+    int64_t sourceTime = NDIlib_recv_timestamp_undefined;
     std::vector<uint8_t> pixels;
 
     NDIlib_video_frame_v2_t VideoFrame() {
@@ -1460,19 +1461,31 @@ public:
             if (received < last_) {
                 throw std::runtime_error("Video capture timestamps moved backwards.");
             }
-            Finish(received);
+            Finish(received, Tolerance(*frame));
             previous_ = std::move(frame);
         }
         last_ = received;
     }
 
-    void Finish(std::chrono::steady_clock::time_point end) {
+    // `tolerance` lets a frame that arrives slightly after an output tick still serve that tick.
+    void Finish(std::chrono::steady_clock::time_point end,
+                std::chrono::nanoseconds tolerance = std::chrono::nanoseconds::zero()) {
         if (!previous_) return;
-        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(end - first_).count();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(end - first_).count() -
+            tolerance.count();
         while (NextFrameTime() < elapsed) WritePrevious();
     }
 
 private:
+    // When thinning a source, capture jitter of a fraction of a source frame must not move an
+    // output tick to the neighbouring source frame, so allow half a source frame period.
+    std::chrono::nanoseconds Tolerance(const CameraFrame& frame) const {
+        if (frame.rateN <= 0 || frame.rateD <= 0) return std::chrono::nanoseconds::zero();
+        const int64_t sourcePeriod = FrameTime(1, frame.rateN, frame.rateD, 1'000'000'000);
+        const int64_t targetPeriod = FrameTime(1, rate_.numerator, rate_.denominator, 1'000'000'000);
+        return std::chrono::nanoseconds(sourcePeriod < targetPeriod ? sourcePeriod / 2 : 0);
+    }
+
     int64_t NextFrameTime() const {
         return FrameTime(frameIndex_, rate_.numerator, rate_.denominator, 1'000'000'000);
     }
@@ -1529,10 +1542,39 @@ bool QueueIsRecording(CameraQueue& queue) {
     return queue.recording;
 }
 
+// Places frames on a steady timeline using the sender's timestamps, so network and queue jitter
+// do not change which source frame lands on an output tick. Frames without a usable sender
+// timestamp fall back to their arrival time.
+class CaptureClock {
+public:
+    std::chrono::steady_clock::time_point Map(const CameraFrame& frame,
+                                              std::chrono::steady_clock::time_point received) {
+        auto time = received;
+        if (frame.sourceTime != NDIlib_recv_timestamp_undefined) {
+            if (!hasBase_) {
+                hasBase_ = true;
+                baseSource_ = frame.sourceTime;
+                baseReceived_ = received;
+            }
+            time = baseReceived_ + std::chrono::nanoseconds((frame.sourceTime - baseSource_) * 100);
+        }
+        if (time < last_) time = last_;
+        last_ = time;
+        return time;
+    }
+
+private:
+    bool hasBase_ = false;
+    int64_t baseSource_ = 0;
+    std::chrono::steady_clock::time_point baseReceived_{};
+    std::chrono::steady_clock::time_point last_{};
+};
+
 bool WriteQueuedFrames(CameraQueue& queue, const RecordingOptions& options) {
     ComApartment apartment;
     std::unique_ptr<VideoWriter> writer;
     std::optional<FrameRateConverter> converter;
+    CaptureClock clock;
     std::chrono::steady_clock::time_point stopped;
     std::string captureError;
     for (;;) {
@@ -1561,7 +1603,7 @@ bool WriteQueuedFrames(CameraQueue& queue, const RecordingOptions& options) {
             if (options.frameRate) converter.emplace(*writer, *options.frameRate);
             PostStatus(L"Recording video...");
         }
-        if (converter) converter->Write(cameraFrame, queued.received);
+        if (converter) converter->Write(cameraFrame, clock.Map(*cameraFrame, queued.received));
         else writer->Write(frame);
         if (!g_recordStart.load()) g_recordStart.store(GetTickCount64());
     }
@@ -1685,8 +1727,10 @@ void Record(RecordingOptions options) {
                 VideoFrameGuard frameGuard{receiver.get(), &frame};
                 if (g_stopRequested.load()) break;
                 ValidateFrame(frame);
-                QueueFrame(queue, CopyCameraFrame(frame.p_data, VideoStride(frame),
-                    frame.xres, frame.yres, 32, frame.frame_rate_N, frame.frame_rate_D));
+                auto copy = CopyCameraFrame(frame.p_data, VideoStride(frame),
+                    frame.xres, frame.yres, 32, frame.frame_rate_N, frame.frame_rate_D);
+                copy->sourceTime = frame.timestamp;
+                QueueFrame(queue, std::move(copy));
             } else if (frameType == NDIlib_frame_type_error) {
                 throw std::runtime_error("The NDI connection was lost.");
             }
@@ -2215,16 +2259,15 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
         if (fresh && area.right > 0 && area.bottom > 0) {
             const RECT image = PreviewImageRect(area, frame->width, frame->height,
                                                 g_recordView);
-            // Clear only the area around the video so a black frame is never painted over live video.
+            // Clear only the letterbox bars so a black frame is never painted over live video.
             const RECT bars[] = {
                 {0, 0, area.right, image.top},
                 {0, image.bottom, area.right, area.bottom},
                 {0, image.top, image.left, image.bottom},
                 {image.right, image.top, area.right, image.bottom}
             };
-            SetDCBrushColor(dc, kVideoBackdropColor);
             for (const auto& bar : bars)
-                FillRect(dc, &bar, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+                FillRect(dc, &bar, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
             BITMAPINFO bitmap{};
             bitmap.bmiHeader.biSize = sizeof(bitmap.bmiHeader);
             bitmap.bmiHeader.biWidth = frame->width;
@@ -2270,8 +2313,7 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
                 DeleteObject(maskBrush);
             }
         } else {
-            SetDCBrushColor(dc, kVideoBackdropColor);
-            FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
             const wchar_t* text = !error.empty() ? error.c_str() :
                 (g_previewName.empty() ? L"Select a video source" : L"Waiting for video...");
             SetBkMode(dc, TRANSPARENT);
@@ -3578,7 +3620,7 @@ constexpr COLORREF kWhitePointColor = RGB(50, 205, 50);
 constexpr COLORREF kSelectedPixelColor = RGB(255, 255, 0);
 
 enum class PickMode { None, Black, White };
-enum class DeviceOp { Connect, Apply, Calibrate };
+enum class DeviceOp { Connect, Read, Apply, Calibrate };
 
 struct DeviceResult {
     DeviceOp op = DeviceOp::Connect;
@@ -4000,7 +4042,7 @@ void DrawPointMarker(HDC dc, const RECT& image, const grabber::GrayFrame& frame,
 }
 
 void PaintCalibrationPreview(HDC dc, const RECT& area) {
-    FillColor(dc, area, kVideoBackdropColor);
+    FillColor(dc, area, RGB(0, 0, 0));
     std::wstring error;
     {
         std::lock_guard<std::mutex> lock(g_calSession.mutex);
@@ -4275,6 +4317,17 @@ void ConnectGrabber() {
     });
 }
 
+void ReadGrabber() {
+    if (g_deviceBusy) return;
+    if (!g_grabberConnected) {
+        ConnectGrabber();
+        return;
+    }
+    StartDeviceJob(true, [] {
+        return RunDeviceOperation(DeviceOp::Read, [](DeviceResult& result) { result.settings = g_grabber.Read(); });
+    });
+}
+
 void ApplyGrabber(bool live) {
     if (g_deviceBusy || !g_grabberConnected) return;
     if (!live && MessageBoxW(g_window, L"Apply these settings to the connected grabber now?",
@@ -4313,6 +4366,15 @@ void OnDeviceResult(const DeviceResult& result) {
             SetStatus(L"Connected. Settings read from grabber.");
         } else {
             SetStatus(L"Connection failed: " + result.message);
+        }
+        break;
+    case DeviceOp::Read:
+        if (result.ok) {
+            ShowGrabberSettings(result.settings);
+            SetStatus(L"Settings read from grabber.");
+        } else {
+            g_grabberConnected = false;
+            SetStatus(L"Read failed: " + result.message);
         }
         break;
     case DeviceOp::Apply:
@@ -4573,6 +4635,7 @@ bool HandleCalibrationCommand(int id, int code, HWND control) {
     case kCalPickWhiteControl: StartPicking(PickMode::White); return true;
     case kCalManualControl: StartCalibration(); return true;
     case kCalAutoControl: StartAutoCalibration(); return true;
+    case kCalReadControl: ReadGrabber(); return true;
     case kCalApplyControl: ApplyGrabber(false); return true;
     case kCalSaveControl: SaveCalibrationFrame(); return true;
     default: return false;
@@ -4599,6 +4662,7 @@ void UpdateCalibrationControls() {
                                item(kCalResetControl), item(kCalApplyControl)}) {
         enable(control, values);
     }
+    enable(item(kCalReadControl), !locked);
     enable(item(kCalLiveControl), !locked);
     enable(item(kCalPickBlackControl), !locked);
     enable(item(kCalPickWhiteControl), !locked);
@@ -5034,6 +5098,7 @@ void CreateControls(HWND window) {
     CreateUiButton(window, L"Pick white point", kCalPickWhiteControl, ButtonKind::Normal, kCardColor);
     CreateUiButton(window, L"Manual calibration", kCalManualControl, ButtonKind::Accent, kCardColor);
     CreateUiButton(window, L"Auto calibration", kCalAutoControl, ButtonKind::Accent, kCardColor);
+    CreateUiButton(window, L"Read settings", kCalReadControl, ButtonKind::Normal, kCardColor);
     CreateUiButton(window, L"Apply to grabber", kCalApplyControl, ButtonKind::Accent, kCardColor);
     CreateUiButton(window, L"Save frame (BMP)", kCalSaveControl, ButtonKind::Normal, kCardColor);
 
@@ -5202,7 +5267,7 @@ void LayoutControls(HWND window) {
         }
         y = calibration.bottom + 8;
 
-        const RECT device = card({panelLeft, y, cRight, y + 128}, L"NDI device");
+        const RECT device = card({panelLeft, y, cRight, y + 128}, L"Grabber");
         {
             const int cl = device.left + 14;
             const int cr = device.right - 14;
@@ -5220,9 +5285,9 @@ void LayoutControls(HWND window) {
             field(g_grabberPasswordControl, {passwordLeft, row, passwordLeft + fieldWidth, row + 28});
             button(kGrabberConnectControl, {cr - connectWidth, row, cr, row + 28});
             row += 32;
-            const int mid = (cl + cr) / 2;
-            button(kCalApplyControl, {cl, row, mid - 3, row + 28});
-            button(kCalSaveControl, {mid + 3, row, cr, row + 28});
+            button(kCalReadControl, {cl, row, cl + 100, row + 28});
+            button(kCalApplyControl, {cl + 106, row, cl + 230, row + 28});
+            button(kCalSaveControl, {cl + 236, row, cr, row + 28});
             row += 32;
             button(kDevicePageControl, {cl, row, cr, row + 28});
         }

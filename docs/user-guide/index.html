@@ -95,7 +95,7 @@
   <p>Click <span class="ui">Settings</span> in the icon rail. <span class="ui">Save to</span> is on the left; <span class="ui">Grabber login</span> (used only by the Calibrate page), <span class="ui">Format</span>, <span class="ui">Record FPS</span> and <span class="ui">Color</span> are in the panels under the preview. The selected option in each group is highlighted.</p>
   <figure>
     <img src="images/settings.png" alt="Settings page: NDI device, source, Save to, preview, grabber login, format, Record FPS and color">
-    <figcaption>Figure 2 – The Settings page with the default settings: AVI (compressed Lagarith), 15 FPS, monochrome. Device login is on the Calibrate page (see <a href="#calibrate">Calibrating the grabber video</a>).</figcaption>
+    <figcaption>Figure 2 – The Settings page with the default settings: AVI (compressed Lagarith), 15 FPS, monochrome. The <span class="ui">Grabber login</span> card is used by the Calibrate page (see <a href="#calibrate">Calibrating the grabber video</a>).</figcaption>
   </figure>
 
   <h3>Save to</h3>
@@ -177,7 +177,7 @@
   <h2>7. NDI device settings</h2>
   <p>Many NDI devices (for example converters and cameras) have their own settings web page. To open it:</p>
   <ol>
-    <li>Click <span class="ui">Calibrate</span> in the icon rail. The <span class="ui">NDI device</span> card has the <span class="ui">NDI web setting</span> button.</li>
+    <li>Click <span class="ui">Calibrate</span> in the icon rail. The <span class="ui">Grabber</span> card has the <span class="ui">NDI web setting</span> button.</li>
     <li>Click <span class="ui">NDI web setting</span>. The device's web page (for example <code>http://172.22.2.2/</code>) opens in your default web browser.</li>
     <li>Log in with the device's own username and password if it asks for them, and change the settings there.</li>
   </ol>
@@ -193,11 +193,11 @@
   </figure>
   <h3>Connect to the grabber</h3>
   <ol>
-    <li>Click <span class="ui">Calibrate</span>. In the <span class="ui">NDI device</span> card enter the grabber <b>User</b> (default <b>Admin</b>) and its password, then click <span class="ui">Connect</span>. The grabber address is the <span class="ui">NDI device IP</span> on the Settings page. The app also connects when you open the Calibrate page for the first time.</li>
+    <li>Click <span class="ui">Calibrate</span>. In the <span class="ui">Grabber</span> card enter the grabber <b>User</b> (default <b>Admin</b>) and its password, then click <span class="ui">Connect</span>. The grabber address is the <span class="ui">NDI device IP</span> on the Settings page. The app also connects when you open the Calibrate page for the first time.</li>
     <li>The badge shows <b>READY</b> when the grabber is connected and <b>NOT CONNECTED</b> when it is not. Use only an isolated, trusted network: the grabber's protocol is not encrypted. The password is not saved.</li>
   </ol>
   <h3>Adjust brightness and contrast</h3>
-  <p>Type a value, drag a slider, or click <span class="ui">-</span> and <span class="ui">+</span>. Brightness ranges from -100 to 100 and contrast from 50 to 200. With <span class="ui">Apply changes live</span> ticked, the grabber follows a moment after each change; <span class="ui">Revert</span> restores the value read from the grabber. Untick it to change values first and send them with <span class="ui">Apply to grabber</span> after confirming. <span class="ui">Reset to defaults</span> sets brightness 0 and contrast 100. Select <span class="ui">Connect</span> to read the current settings again.</p>
+  <p>Type a value, drag a slider, or click <span class="ui">-</span> and <span class="ui">+</span>. Brightness ranges from -100 to 100 and contrast from 50 to 200. With <span class="ui">Apply changes live</span> ticked, the grabber follows a moment after each change; <span class="ui">Revert</span> restores the value read from the grabber. Untick it to change values first and send them with <span class="ui">Apply to grabber</span> after confirming. <span class="ui">Reset to defaults</span> sets brightness 0 and contrast 100, and <span class="ui">Read settings</span> reads the grabber again.</p>
   <h3>Calibrate</h3>
   <ol>
     <li>Click <span class="ui">Pick black point</span>, then click a black pixel in the video. Click <span class="ui">Pick white point</span>, then click a white pixel. Press <kbd>Esc</kbd> to cancel picking.</li>

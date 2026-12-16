@@ -80,7 +80,7 @@ pages are locked while recording.
 selected source as UYVY (a second NDI receiver that runs only while the page is
 open), shows the luma (Y) as gray video and logs in to the grabber through its
 HTTP/MD5 protocol (`src\grabber.h`, WinHTTP; the user (default `Admin`) and
-password come from the **NDI device** card on the Calibrate page, the grabber address
+password come from the **Grabber** card on the Calibrate page, the grabber address
 is the NDI device IP, and the password is not saved). Brightness
 (-100 to 100) and contrast (50 to 200) are changed live or with **Apply to
 grabber**. **Pick black point** and **Pick white point** mark pixels;
@@ -162,7 +162,7 @@ configuration. RTSP cameras are not currently supported.
 
 ### NDI device settings
 
-**NDI web setting** (NDI device card on the Calibrate page) opens the web settings page of the
+**NDI web setting** (Grabber card on the Calibrate page) opens the web settings page of the
 selected NDI device (`http://<source IP>/`) in the default browser. If no NDI
 source is selected yet, it opens the page for the applied **NDI device IP**
 instead. The device's own login, if any, applies.

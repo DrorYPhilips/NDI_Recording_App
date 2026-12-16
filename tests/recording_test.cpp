@@ -257,6 +257,24 @@ void CheckFrameRateConversion() {
         }
     }
 
+    {
+        // 60 -> 15 fps with arrival jitter must still pick every 4th source frame.
+        FrameCollector jittered;
+        FrameRateConverter jitterConverter(jittered, {15, 1});
+        for (int i = 0; i < 240; ++i) {
+            const int64_t jitterNs = (i * 7 % 11 - 5) * 1'000'000;
+            const int64_t nominal = FrameTime(i, 60, 1, 1'000'000'000);
+            jitterConverter.Write(makeFrame(static_cast<uint8_t>(i), {60, 1}),
+                start + std::chrono::nanoseconds(std::max<int64_t>(0, nominal + jitterNs)));
+        }
+        jitterConverter.Finish(start + std::chrono::seconds(4));
+        Require(jittered.pixels.size() == 60, "Jittered FPS conversion wrote the wrong frame count.");
+        for (size_t i = 0; i < jittered.pixels.size(); ++i) {
+            Require(jittered.pixels[i] == static_cast<uint8_t>(i * 4),
+                    "Capture jitter changed which source frame was selected.");
+        }
+    }
+
     FrameCollector writer;
     FrameRateConverter converter(writer, {10, 1});
     converter.Write(makeFrame(0, {60, 1}), start);
@@ -1375,11 +1393,6 @@ void CheckUserInterface() {
             ControlText(g_grabberUserControl) == L"Admin" &&
             Shown(GetDlgItem(window, kGrabberConnectControl)) && Shown(GetDlgItem(window, kDevicePageControl)),
             "The Calibrate page should show the grabber login and the NDI web setting button.");
-    Require(std::none_of(g_pageControls.begin(), g_pageControls.end(),
-                         [](HWND control) { return Shown(control) && ControlText(control) == L"Read settings"; }) &&
-            std::any_of(g_layout.cards.begin(), g_layout.cards.end(),
-                        [](const UiCard& card) { return card.title == L"NDI device"; }),
-            "The NDI device card should not contain a Read settings button.");
     Require(!IsWindowEnabled(GetDlgItem(window, kCalManualControl)) && !IsWindowEnabled(g_calBrightnessSlider),
             "The calibration controls should be locked until the grabber is connected.");
     Click(window, kCalBrightnessPlus);

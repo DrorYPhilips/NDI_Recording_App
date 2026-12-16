@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Frame Counter (VSync)</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      /* animated colorful background */
+      background: linear-gradient(120deg, #1a2a6c, #b21f1f, #fdbb2d);
+      background-size: 400% 400%;
+      background-position: 0% 50%;
+      color: #eee;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+    }
+    #hud {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      font-size: 14px;
+      opacity: 0.9;
+      user-select: none;
+      flex-wrap: wrap;
+    }
+    #hud code { background: #333; padding: 2px 6px; border-radius: 6px; }
+    #container {
+      height: 100%;
+      display: grid;
+      align-items: center;   /* vertical center */
+      justify-items: start;  /* align content to the left */
+      padding-left: 10vw;    /* margin from left edge */
+    }
+    #frameWrapper {
+      text-align: left;
+    }
+
+    /* FIXED-SIZE box around the counter – font-size belongs here */
+    #frameBox {
+      display: inline-block;
+      padding: 0.1em 0.25em;
+      border: 2px solid #666;
+      border-radius: 12px;
+      width: 5ch;          /* width for 5 digits in monospace */
+      text-align: right;   /* keep least-significant digit anchored */
+      overflow: hidden;
+      background-color: #000; /* keep inside of frame black */
+
+      font-family: "SF Mono", Menlo, Consolas, "Roboto Mono", "Courier New", monospace; /* fixed-width digits */
+      font-weight: 800;
+      font-size: 18vw;     /* will be overridden from JS */
+      line-height: 1;
+      letter-spacing: 0;   /* no extra spacing that can cause shifts */
+      color: #f2f2f2;
+      text-shadow: 0 0 12px rgba(0,0,0,0.6);
+    }
+
+    /* number inherits size from the box */
+    #frameNumber {
+      font-size: 1em;
+    }
+
+    /* VERTICAL marker column */
+    #markerRow {
+      margin-top: 1rem;
+      font-size: 4vw;    /* default, can be changed by button */
+      line-height: 1.2;
+      font-weight: 700;
+      white-space: pre;  /* keep newlines */
+      text-align: center;
+    }
+    #metrics {
+      margin-left: auto;
+      display: flex;
+      gap: 12px;
+    }
+    .pill {
+      background: #333;
+      padding: 6px 10px;
+      border-radius: 10px;
+      font-variant-numeric: tabular-nums;
+    }
+    #footer {
+      position: fixed;
+      bottom: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      opacity: 0.8;
+      user-select: none;
+    }
+    a, a:visited { color: #9ad; }
+    button {
+      background: #444;
+      color: #eee;
+      border: 0;
+      border-radius: 10px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button:hover { background: #555; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <button id="toggle">Pause</button>
+    <button id="reset">Reset</button>
+    <button id="fullscreen">Full screen</button>
+    <button id="setFrameFont">Frame font size</button>
+    <button id="setMarkerFont">1–N font size</button>
+    <button id="setMarkerCount">1–N count</button>
+    <button id="setBgSpeed">BG speed</button>
+
+    <div id="metrics">
+      <div class="pill">FPS: <span id="fps">—</span></div>
+      <div class="pill">Refresh: <span id="hz">—</span></div>
+      <div class="pill">Dropped: <span id="drops">0</span></div>
+    </div>
+  </div>
+
+  <div id="container">
+    <div id="frameWrapper">
+      <div id="frameBox">
+        <div id="frameNumber">0</div>
+      </div>
+
+      <div id="markerRow">*1*
+  2
+  3
+  4</div>
+    </div>
+  </div>
+
+  <div id="footer">
+    <div>
+      Keys: <code>Space</code> Pause/Resume • <code>R</code> Reset • <code>F</code> Fullscreen
+    </div>
+    <div>
+      Synced by <code>requestAnimationFrame</code> (vsync). The GPU/display determines the refresh rate.
+    </div>
+  </div>
+
+  <script>
+    const frameEl = document.getElementById('frameNumber');
+    const frameBox = document.getElementById('frameBox');
+    const fpsEl = document.getElementById('fps');
+    const hzEl = document.getElementById('hz');
+    const dropsEl = document.getElementById('drops');
+    const btnPause = document.getElementById('toggle');
+    const btnReset = document.getElementById('reset');
+    const btnFS = document.getElementById('fullscreen');
+    const markerEl = document.getElementById('markerRow');
+
+    const btnSetFrameFont = document.getElementById('setFrameFont');
+    const btnSetMarkerFont = document.getElementById('setMarkerFont');
+    const btnSetMarkerCount = document.getElementById('setMarkerCount');
+    const btnSetBgSpeed = document.getElementById('setBgSpeed');
+
+    let frame = 0;
+    let paused = false;
+    let lastTime = 0;
+    let rafId = null;
+
+    // background animation phase (0..1)
+    let bgPhase = 0;
+    let bgSpeed = 1; // 0–10 user scale (1 ≈ old 0.001)
+
+    const times = [];
+    const WINDOW_MS = 1000;
+    let dropped = 0;
+
+    // marker state
+    let markerCount = 4;
+    let nums = Array.from({ length: markerCount }, (_, i) => i + 1);
+    let markerIndex = 0;
+    let markerDirection = 1;
+
+    // Default font sizes (vw units)
+    let frameFontSizeVW = 18;
+    let markerFontSizeVW = 4;
+
+    function applyFontSizes() {
+      // resize the BOX, not the digit
+      frameBox.style.fontSize = frameFontSizeVW + 'vw';
+      markerEl.style.fontSize = markerFontSizeVW + 'vw';
+    }
+
+    function updateMarkerRow() {
+      const lines = nums.map((n, i) =>
+        i === markerIndex ? `*${n}*` : ` ${n} `
+      );
+      markerEl.textContent = lines.join('\n');
+    }
+
+    function estimateHzFromRAF() {
+      if (times.length < 2) return null;
+      const dt = times[times.length - 1] - times[0];
+      return (times.length - 1) / (dt / 1000);
+    }
+
+    function loop(t) {
+      if (paused) return;
+
+      if (lastTime) {
+        const delta = t - lastTime;
+        const recentHz = estimateHzFromRAF();
+        const expected = recentHz ? 1000 / recentHz : null;
+        if (expected && delta > expected * 1.5) {
+          dropped++;
+          dropsEl.textContent = dropped;
+        }
+      }
+      lastTime = t;
+
+      frame++;
+      frameEl.textContent = String(frame); // no commas
+
+      // slowly move colorful background with the counter
+      bgPhase = (bgPhase + bgSpeed / 1000) % 1; // scale 0–10 -> 0–0.01 per frame
+      const bgX = bgPhase * 100;       // 0%..100%
+      document.body.style.backgroundPosition = `${bgX}% 50%`;
+
+      updateMarkerRow();
+      markerIndex += markerDirection;
+      if (markerIndex === nums.length - 1 || markerIndex === 0) {
+        markerDirection *= -1;
+      }
+
+      times.push(t);
+      while (times.length > 2 && (t - times[0]) > WINDOW_MS) times.shift();
+
+      if (times.length >= 2) {
+        const dt = times[times.length - 1] - times[0];
+        const fps = (times.length - 1) / (dt / 1000);
+        fpsEl.textContent = fps.toFixed(2);
+        hzEl.textContent = fps.toFixed(2);
+      }
+
+      rafId = requestAnimationFrame(loop);
+    }
+
+    function start() {
+      paused = false;
+      btnPause.textContent = 'Pause';
+      lastTime = 0;
+      rafId = requestAnimationFrame(loop);
+    }
+
+    function stop() {
+      paused = true;
+      btnPause.textContent = 'Resume';
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+
+    // --- Controls ---
+    btnPause.addEventListener('click', () => (paused ? start() : stop()));
+
+    btnReset.addEventListener('click', () => {
+      frame = 0;
+      frameEl.textContent = '0';
+      dropped = 0;
+      dropsEl.textContent = '0';
+      markerIndex = 0;
+      markerDirection = 1;
+      updateMarkerRow();
+    });
+
+    btnFS.addEventListener('click', async () => {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        await document.exitFullscreen().catch(() => {});
+      }
+    });
+
+    btnSetFrameFont.addEventListener('click', () => {
+      const value = prompt('Enter frame counter font size (in vw):', frameFontSizeVW);
+      if (value === null) return;
+      const num = parseFloat(value);
+      if (!isNaN(num) && num > 0 && num < 100) {
+        frameFontSizeVW = num;
+        applyFontSizes();
+      } else {
+        alert('Please enter a number between 1 and 99.');
+      }
+    });
+
+    btnSetMarkerFont.addEventListener('click', () => {
+      const value = prompt('Enter marker font size (in vw):', markerFontSizeVW);
+      if (value === null) return;
+      const num = parseFloat(value);
+      if (!isNaN(num) && num > 0 && num < 100) {
+        markerFontSizeVW = num;
+        applyFontSizes();
+      } else {
+        alert('Please enter a number between 1 and 99.');
+      }
+    });
+
+    btnSetMarkerCount.addEventListener('click', () => {
+      const value = prompt('Enter number of markers (2–8):', markerCount);
+      if (value === null) return;
+      const num = parseInt(value, 10);
+      if (!isNaN(num) && num >= 2 && num <= 8) {
+        markerCount = num;
+        nums = Array.from({ length: markerCount }, (_, i) => i + 1);
+        markerIndex = 0;
+        markerDirection = 1;
+        updateMarkerRow();
+      } else {
+        alert('Please enter an integer between 2 and 8.');
+      }
+    });
+
+    btnSetBgSpeed.addEventListener('click', () => {
+      const value = prompt('Enter background speed (0–10, default 1):', bgSpeed);
+      if (value === null) return;
+      const num = parseFloat(value);
+      if (!isNaN(num) && num >= 0 && num <= 10) {
+        bgSpeed = num;
+      } else {
+        alert('Please enter a number between 0 and 10.');
+      }
+    });
+
+    // Keyboard shortcuts
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') { e.preventDefault(); paused ? start() : stop(); }
+      else if (e.key === 'r' || e.key === 'R') {
+        frame = 0;
+        frameEl.textContent = '0';
+        dropped = 0;
+        dropsEl.textContent = '0';
+        markerIndex = 0;
+        markerDirection = 1;
+        updateMarkerRow();
+      }
+      else if (e.key === 'f' || e.key === 'F') { btnFS.click(); }
+    });
+
+    // Initialize
+    updateMarkerRow();
+    applyFontSizes();
+    start();
+  </script>
+</body>
+</html>
