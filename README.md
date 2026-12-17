@@ -64,11 +64,13 @@ the left switches between three pages:
   and **Default settings**.
 
 The app always starts in **User mode**, which locks recording to AVI (compressed
-Lagarith), 15 FPS and monochrome. Enable **Developer mode** on Settings to change
+Lagarith), 15 FPS and monochrome. Enable **Developer mode** on Settings (hold Shift and double-click it; one click turns it off) to change
 the format, FPS and color; a red "Developer mode" label appears above Help. **Other formats**
 and **Other FPS** reveal additional choices that are unsupported for mode
 detection. Returning to User mode resets those recording choices; enabling
 Developer mode again keeps the User settings until changed.
+Developer mode also adds **MP4 H.265** (needs an HEVC encoder) and an **ROI (px)** row on Settings:
+enter X, Y, width and height or click **Draw ROI** to record only that area.
 
 In Developer mode, **Auto stop** on the Record page offers no limit (default),
 30 seconds, 1, 5, 10 or 30 minutes. The limit starts with the first recorded

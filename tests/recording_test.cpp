@@ -1389,7 +1389,20 @@ void CheckUserInterface() {
     Click(window, kSegmentControl + kSegmentColor * 10);
     Require(SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == kDefaultColor,
             "User mode must reject changes to the recording color.");
+    const auto shiftDoubleClick = [&](bool shift) {
+        BYTE keys[256]{};
+        GetKeyboardState(keys);
+        keys[VK_SHIFT] = shift ? 0x80 : 0;
+        SetKeyboardState(keys);
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(kDeveloperModeControl, BN_DOUBLECLICKED),
+                     reinterpret_cast<LPARAM>(GetDlgItem(window, kDeveloperModeControl)));
+        keys[VK_SHIFT] = 0;
+        SetKeyboardState(keys);
+    };
     Click(window, kDeveloperModeControl);
+    shiftDoubleClick(false);
+    Require(!g_developerMode, "Developer mode must need Shift + double-click.");
+    shiftDoubleClick(true);
     Require(g_developerMode && IsWindowEnabled(GetDlgItem(window, kSegmentControl + kSegmentColor * 10)),
             "Developer mode did not enable recording choices.");
 
@@ -1510,7 +1523,7 @@ void CheckUserInterface() {
             SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == kDefaultColor &&
             g_monochromePreview && ControlText(g_pathControl).find(L".avi") != std::wstring::npos,
             "Returning to User mode did not enforce its recording settings.");
-    Click(window, kDeveloperModeControl);
+    shiftDoubleClick(true);
     Require(g_developerMode && SendMessageW(g_frameRateControl, CB_GETCURSEL, 0, 0) == kDefaultFrameRate &&
             SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == kDefaultColor,
             "Developer mode should keep the User mode settings until changed.");

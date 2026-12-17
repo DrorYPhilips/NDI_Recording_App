@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -157,8 +157,19 @@
   <p class="note">Tolerance = ½ source period when thinning (source faster than target), so small jitter doesn't shift a tick to a neighbouring frame.
   At Stop, <code>Finish(stop time)</code> writes the remaining ticks so the file duration equals real recording time.</p>
 
+  <h3>Record FPS presets</h3>
+  <h3>Record FPS presets (60 FPS source)</h3>
+  <table style="border-collapse:collapse;margin:8px 0 16px" border="1" cellpadding="6">
+    <tr><th>Record FPS</th><th>Frame period</th><th>From 60 FPS source</th><th>Typical use</th></tr>
+    <tr><td><b>30</b></td><td>33.3 ms</td><td>keep every 2nd frame</td><td>Smooth motion; largest file of the presets</td></tr>
+    <tr><td><b>15</b></td><td>66.7 ms</td><td>keep every 4th frame</td><td>Half the frames of 30 FPS; fine for slow motion and UI screens</td></tr>
+    <tr><td><b>7.5</b></td><td>133.3 ms</td><td>keep every 8th frame</td><td>Long recordings of mostly static content; smallest files, visibly choppy motion</td></tr>
+  </table>
+  <p class="note">The output always has exactly the chosen rate and real-time duration: a 10-minute recording at 7.5 FPS contains 4,500 frames.
+  If an NDI frame is dropped, the previous frame is repeated, keeping real-time duration.</p>
+
   <h3>Example timelines</h3>
-  <svg width="760" height="230" viewBox="0 0 760 230">
+  <svg width="760" height="110" viewBox="0 0 760 110">
     <text x="0" y="20" font-weight="bold">60 FPS source → 15 FPS (keep every 4th frame)</text>
     <g>
       <text x="0" y="50">source</text>
@@ -173,96 +184,40 @@
       </g>
       <g stroke="#bf360c" stroke-dasharray="3,2"><line x1="84" y1="54" x2="84" y2="73"/><line x1="204" y1="54" x2="204" y2="73"/><line x1="324" y1="54" x2="324" y2="73"/></g>
     </g>
-    <text x="0" y="130" font-weight="bold">10 FPS source → 30 FPS (repeat each frame 3×)</text>
+  </svg>
+  <svg width="760" height="230" viewBox="0 0 760 230">
+    <text x="0" y="20" font-weight="bold">60 FPS source → 30 FPS (keep every 2nd frame)</text>
+    <g>
+      <text x="0" y="50">source</text>
+      <g fill="#2e7d32">
+        <rect x="80" y="38" width="8" height="16"/><rect x="110" y="38" width="8" height="16"/><rect x="140" y="38" width="8" height="16"/><rect x="170" y="38" width="8" height="16"/>
+        <rect x="200" y="38" width="8" height="16"/><rect x="230" y="38" width="8" height="16"/><rect x="260" y="38" width="8" height="16"/><rect x="290" y="38" width="8" height="16"/>
+        <rect x="320" y="38" width="8" height="16"/><rect x="350" y="38" width="8" height="16"/><rect x="380" y="38" width="8" height="16"/><rect x="410" y="38" width="8" height="16"/>
+      </g>
+      <text x="0" y="85">output</text>
+      <g fill="#bf360c">
+        <rect x="80" y="73" width="8" height="16"/><rect x="140" y="73" width="8" height="16"/><rect x="200" y="73" width="8" height="16"/>
+        <rect x="260" y="73" width="8" height="16"/><rect x="320" y="73" width="8" height="16"/><rect x="380" y="73" width="8" height="16"/>
+      </g>
+      <g stroke="#bf360c" stroke-dasharray="3,2">
+        <line x1="84" y1="54" x2="84" y2="73"/><line x1="144" y1="54" x2="144" y2="73"/><line x1="204" y1="54" x2="204" y2="73"/>
+        <line x1="264" y1="54" x2="264" y2="73"/><line x1="324" y1="54" x2="324" y2="73"/><line x1="384" y1="54" x2="384" y2="73"/>
+      </g>
+    </g>
+    <text x="0" y="130" font-weight="bold">60 FPS source → 7.5 FPS (keep every 8th frame)</text>
     <g>
       <text x="0" y="160">source</text>
-      <g fill="#2e7d32"><rect x="80" y="148" width="8" height="16"/><rect x="200" y="148" width="8" height="16"/><rect x="320" y="148" width="8" height="16"/></g>
-      <text x="90" y="160" fill="#2e7d32">A</text><text x="210" y="160" fill="#2e7d32">B</text><text x="330" y="160" fill="#2e7d32">C</text>
-      <text x="0" y="195">output</text>
-      <g fill="#bf360c">
-        <rect x="80" y="183" width="8" height="16"/><rect x="120" y="183" width="8" height="16"/><rect x="160" y="183" width="8" height="16"/>
-        <rect x="200" y="183" width="8" height="16"/><rect x="240" y="183" width="8" height="16"/><rect x="280" y="183" width="8" height="16"/>
-        <rect x="320" y="183" width="8" height="16"/>
+      <g fill="#2e7d32">
+        <rect x="80" y="148" width="8" height="16"/><rect x="110" y="148" width="8" height="16"/><rect x="140" y="148" width="8" height="16"/><rect x="170" y="148" width="8" height="16"/>
+        <rect x="200" y="148" width="8" height="16"/><rect x="230" y="148" width="8" height="16"/><rect x="260" y="148" width="8" height="16"/><rect x="290" y="148" width="8" height="16"/>
+        <rect x="320" y="148" width="8" height="16"/><rect x="350" y="148" width="8" height="16"/><rect x="380" y="148" width="8" height="16"/><rect x="410" y="148" width="8" height="16"/>
+        <rect x="440" y="148" width="8" height="16"/><rect x="470" y="148" width="8" height="16"/><rect x="500" y="148" width="8" height="16"/><rect x="530" y="148" width="8" height="16"/>
       </g>
-      <text x="80" y="215">A</text><text x="120" y="215">A</text><text x="160" y="215">A</text><text x="200" y="215">B</text><text x="240" y="215">B</text><text x="280" y="215">B</text><text x="320" y="215">C</text>
+      <text x="0" y="195">output</text>
+      <g fill="#bf360c"><rect x="80" y="183" width="8" height="16"/><rect x="320" y="183" width="8" height="16"/></g>
+      <g stroke="#bf360c" stroke-dasharray="3,2"><line x1="84" y1="164" x2="84" y2="183"/><line x1="324" y1="164" x2="324" y2="183"/></g>
     </g>
-    <text x="460" y="160" fill="#555">Dropped NDI frames work the same way:</text>
-    <text x="460" y="178" fill="#555">the previous frame is repeated, keeping</text>
-    <text x="460" y="196" fill="#555">real-time duration.</text>
   </svg>
-</section>
-
-<!-- ===================================================================== -->
-<section id="arch">
-  <h2>4. Code architecture</h2>
-
-  <h3>4a. Source files and build targets</h3>
-  <div class="flow">
-    <div class="col">
-      <div class="box proc"><b>src\main.cpp</b><small>one anonymous namespace + <code>wWinMain</code><br>UI, capture, writers</small></div>
-      <div class="box proc"><b>src\grabber.h</b><small>Magewell login / brightness / contrast (WinHTTP)</small></div>
-      <div class="box proc"><b>app_version.h.in</b><small>APP_VERSION + build number</small></div>
-    </div>
-    <div class="arrow">→</div>
-    <div class="col">
-      <div class="box out"><b>NDI-Recorder.exe</b><small>main.cpp + app.rc</small></div>
-      <div class="box thread"><b>ndi-recorder-tests.exe</b><small><code>#include "../src/main.cpp"</code><br>10 CTest modes</small></div>
-      <div class="box thread"><b>guide-screenshots.exe</b><small><code>#include "../src/main.cpp"</code><br>renders guide images</small></div>
-    </div>
-    <div class="arrow">→</div>
-    <div class="col">
-      <div class="box ndi"><b>NDI 6 SDK</b><small>Processing.NDI.Lib.x64.dll</small></div>
-      <div class="box hw"><b>Windows APIs</b><small>Win32/GDI/GDI+, Media Foundation, VFW, PDH, WinHTTP</small></div>
-    </div>
-  </div>
-
-  <h3>4b. Threads</h3>
-  <div class="flow">
-    <div class="box hw"><b>UI thread</b><small><code>WindowProcedure</code><br>timers: 1.5 s (sources, disk), 250 ms (timer, auto-stop)</small></div>
-    <div class="arrow">⇄</div>
-    <div class="col">
-      <div class="box thread"><b>Record thread</b><small><code>Record</code>: NDI capture → <code>CameraQueue</code></small></div>
-      <div class="box thread"><b>Writer thread</b><small><code>WriteQueuedFrames</code>: queue → writer chain</small></div>
-      <div class="box thread"><b>Preview thread</b><small><code>PreviewSession</code> → <code>g_previewFrame</code> (mutex)</small></div>
-      <div class="box thread"><b>Calibrate thread</b><small>UYVY receiver, gray frame + histogram</small></div>
-      <div class="box thread"><b>Device thread</b><small>grabber HTTP → <code>kDeviceMessage</code></small></div>
-    </div>
-  </div>
-  <p class="note">Workers never touch controls: they post <code>kStatusMessage</code> / <code>kDeviceMessage</code> to the UI. Stop sets <code>g_stopRequested</code>; every stop/error path goes through <code>StopQueue</code>.</p>
-
-  <h3>4c. Writer class chain (decorators)</h3>
-  <div class="flow">
-    <div class="box proc"><b>FrameRateConverter</b><small>(not a VideoWriter; feeds the chain)</small></div>
-    <div class="arrow">→</div>
-    <div class="box proc opt"><b>PrivacyMaskWriter</b></div>
-    <div class="arrow">→</div>
-    <div class="box proc opt"><b>GreenToGrayWriter</b></div>
-    <div class="arrow">→</div>
-    <div class="col">
-      <div class="box out"><b>AviWriter</b><small>→ AviContainer (OpenDML)<br>optional Lagarith HIC</small></div>
-      <div class="box out"><b>Mp4Writer</b><small>IMFSinkWriter</small></div>
-    </div>
-  </div>
-  <p class="note">All implement <code>VideoWriter { Write(frame); Finish(); }</code>. <code>CreateWriter</code> builds the chain from <code>RecordingOptions</code> on the first frame.</p>
-
-  <h3>4d. UI structure</h3>
-  <div class="flow">
-    <div class="box hw"><b>Icon rail</b><small>Record / Calibrate / Settings / Help → <code>SetPage</code></small></div>
-    <div class="arrow">→</div>
-    <div class="box proc"><b>LayoutControls</b><small>places <code>g_pageControls</code> of the page, fills <code>g_layout</code></small></div>
-    <div class="arrow">→</div>
-    <div class="box proc"><b>PaintMainWindow</b><small>double-buffered header, cards, meters; <code>DrawUiButton</code> owner-draw</small></div>
-  </div>
-  <div class="flow">
-    <div class="box proc"><b>Option buttons</b><small>format / bitrate / FPS / color<br><code>SelectSegment</code> (Developer mode only)</small></div>
-    <div class="arrow">→</div>
-    <div class="box thread"><b>Hidden combo boxes</b><small>single source of truth</small></div>
-    <div class="arrow">→</div>
-    <div class="box thread"><b>StartRecording</b><small>User mode forces Lagarith / 15 FPS / mono<br>→ <code>RecordingOptions</code></small></div>
-    <div class="arrow">→</div>
-    <div class="box thread"><b>std::thread(Record)</b></div>
-  </div>
-  <p class="note">Settings persist in <code>settings.ini</code> next to the exe (<code>[NDI] DeviceIp</code>, <code>GroupsUtf16</code>). Developer mode is not saved; the app always starts in User mode.</p>
 </section>
 </body>
 </html>

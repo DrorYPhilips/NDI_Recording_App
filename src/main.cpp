@@ -1,4 +1,4 @@
-﻿#define NOMINMAX
+#define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
@@ -117,6 +117,13 @@ constexpr int kCustomBitrateControl = 1032;
 constexpr int kOpenFolderControl = 1033;
 constexpr int kDeveloperModeControl = 1034;
 constexpr int kDurationControl = 1035;
+// Developer mode region of interest: X, Y, width, height (source pixels), Draw and Clear.
+constexpr int kRoiXControl = 1036;
+constexpr int kRoiYControl = 1037;
+constexpr int kRoiWidthControl = 1038;
+constexpr int kRoiHeightControl = 1039;
+constexpr int kDrawRoiControl = 1040;
+constexpr int kClearRoiControl = 1041;
 // Grabber login (User, Password, Connect) and the other Calibrate page controls.
 constexpr int kGrabberUserControl = 1301;
 constexpr int kGrabberPasswordControl = 1302;
@@ -157,10 +164,12 @@ constexpr int kOtherSegment = 9;
 constexpr wchar_t kDefaultNdiGroups[] = L"Public,Intrasight_Plus,IntraSight";
 constexpr int kFormatAvi = 1;
 constexpr int kFormatLagarith = 2;
+constexpr int kFormatHevc = 3;
 
 // Default settings, used at startup and by the "Default settings" button.
 // Combo box values are list positions:
-//   format:     0 = MP4 (H.264), 1 = AVI (uncompressed), 2 = AVI (compressed Lagarith)
+//   format:     0 = MP4 (H.264), 1 = AVI (uncompressed), 2 = AVI (compressed Lagarith),
+//               3 = MP4 (H.265, Developer mode only)
 //   bitrate:    0 = Auto, 1 = 4 Mbps, 2 = 8 Mbps, 3 = 16 Mbps, 4 = 40 Mbps
 //   frame rate: 0 = Same as source, 1 = 30 FPS, 2 = 15 FPS, 3 = 7.5 FPS, 4 = Custom
 //   color:      0 = Source color, 1 = Monochrome
@@ -184,7 +193,8 @@ constexpr DWORD kLagarithFourCC = mmioFOURCC('L', 'A', 'G', 'S');
 enum class RecordingFormat {
     H264Mp4,
     UncompressedAvi,
-    LagarithAvi
+    LagarithAvi,
+    HevcMp4
 };
 
 struct NdiSource {
@@ -233,6 +243,14 @@ int64_t FrameTime(int64_t index, int64_t numerator, int64_t denominator,
     return (index / numerator) * scale + (index % numerator) * scale / numerator;
 }
 
+// Recorded area in source pixels.
+struct RegionOfInterest {
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+};
+
 struct RecordingOptions {
     NdiSource source;
     std::wstring path;
@@ -243,6 +261,7 @@ struct RecordingOptions {
     std::optional<FrameRate> frameRate;
     bool monochrome = false;
     std::vector<PrivacyMask> privacyMasks;
+    std::optional<RegionOfInterest> roi;
 };
 
 HWND g_window = nullptr;
@@ -289,6 +308,8 @@ std::vector<PrivacyMask> g_privacyMasks;
 std::optional<PrivacyMask> g_dragPrivacyMask;
 std::optional<NdiSource> g_privacyMaskSource;
 bool g_drawingPrivacyMask = false;
+bool g_drawingRoi = false;
+HWND g_roiControls[4]{};
 double g_dragPrivacyStartX = 0;
 double g_dragPrivacyStartY = 0;
 constexpr double kMaxPreviewZoom = 8.0;
@@ -315,6 +336,8 @@ bool g_otherFpsOpen = false;
 void RefreshLagarithOptions();
 void SyncCalibrationSource();
 void LayoutControls(HWND window);
+std::optional<RegionOfInterest> ActiveRegionOfInterest();
+void SetRegionOfInterest(const std::optional<RegionOfInterest>& roi);
 std::vector<NdiSource> g_sources;
 bool SamePrivacyMaskSource(const NdiSource& left, const NdiSource& right) {
     return left.ndiName == right.ndiName;
@@ -1188,7 +1211,7 @@ void ApplyRateControl(IMFSinkWriter* writer, DWORD streamIndex, UINT32 bitrate, 
 class Mp4Writer final : public VideoWriter {
 public:
     Mp4Writer(const std::wstring& path, const NDIlib_video_frame_v2_t& frame,
-              std::optional<UINT32> bitrate = std::nullopt, bool variableBitrate = false)
+              std::optional<UINT32> bitrate = std::nullopt, bool variableBitrate = false, bool hevc = false)
         : width_(frame.xres), height_(frame.yres), rowBytes_(ValidateFrame(frame)) {
         if (static_cast<size_t>(height_) > std::numeric_limits<DWORD>::max() / rowBytes_) {
             throw std::runtime_error("The video frame is too large to write.");
@@ -1211,7 +1234,7 @@ public:
             CheckHResult(MFCreateMediaType(&outputType), L"Creating MP4 output type");
             CheckHResult(outputType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video),
                          L"Setting MP4 media type");
-            CheckHResult(outputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264),
+            CheckHResult(outputType->SetGUID(MF_MT_SUBTYPE, hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264),
                          L"Selecting MP4 compression");
             CheckHResult(outputType->SetUINT32(MF_MT_AVG_BITRATE, bitrate.value_or(Bitrate())),
                          L"Setting MP4 bitrate");
@@ -1423,12 +1446,71 @@ private:
     std::vector<uint8_t> pixels_;
 };
 
+// Records only the region of interest. The region must lie inside the frame.
+class CropWriter final : public VideoWriter {
+public:
+    CropWriter(std::unique_ptr<VideoWriter> writer, RegionOfInterest roi)
+        : writer_(std::move(writer)), roi_(roi) {}
+
+    void Write(const NDIlib_video_frame_v2_t& frame) override {
+        ValidateFrame(frame);
+        if (roi_.x + roi_.width > frame.xres || roi_.y + roi_.height > frame.yres) {
+            throw std::runtime_error("The NDI video size changed during recording.");
+        }
+        const size_t rowBytes = static_cast<size_t>(roi_.width) * 4;
+        pixels_.resize(rowBytes * static_cast<size_t>(roi_.height));
+        for (int y = 0; y < roi_.height; ++y) {
+            std::copy_n(frame.p_data + static_cast<size_t>(roi_.y + y) * VideoStride(frame) +
+                            static_cast<size_t>(roi_.x) * 4,
+                        rowBytes, pixels_.data() + static_cast<size_t>(y) * rowBytes);
+        }
+        auto cropped = frame;
+        cropped.xres = roi_.width;
+        cropped.yres = roi_.height;
+        cropped.line_stride_in_bytes = static_cast<int>(rowBytes);
+        cropped.p_data = pixels_.data();
+        writer_->Write(cropped);
+    }
+
+    void Finish() override {
+        writer_->Finish();
+    }
+
+private:
+    std::unique_ptr<VideoWriter> writer_;
+    RegionOfInterest roi_;
+    std::vector<uint8_t> pixels_;
+};
+
+// Clips the region to the frame and rounds it to even values, as the video encoders require.
+RegionOfInterest FitRegionOfInterest(RegionOfInterest roi, int frameWidth, int frameHeight) {
+    roi.x = std::clamp(roi.x, 0, std::max(frameWidth - 1, 0)) & ~1;
+    roi.y = std::clamp(roi.y, 0, std::max(frameHeight - 1, 0)) & ~1;
+    roi.width = std::min(roi.width, frameWidth - roi.x) & ~1;
+    roi.height = std::min(roi.height, frameHeight - roi.y) & ~1;
+    if (roi.width < 16 || roi.height < 16) {
+        throw std::runtime_error("The region of interest must be at least 16 x 16 pixels inside the video.");
+    }
+    return roi;
+}
+
 std::unique_ptr<VideoWriter> CreateWriter(const RecordingOptions& options,
                                          const NDIlib_video_frame_v2_t& firstFrame) {
     auto outputFrame = firstFrame;
     if (options.frameRate) {
         outputFrame.frame_rate_N = options.frameRate->numerator;
         outputFrame.frame_rate_D = options.frameRate->denominator;
+    }
+    std::optional<RegionOfInterest> roi;
+    if (options.roi) {
+        roi = FitRegionOfInterest(*options.roi, firstFrame.xres, firstFrame.yres);
+        if (roi->x == 0 && roi->y == 0 && roi->width == firstFrame.xres && roi->height == firstFrame.yres) {
+            roi.reset();
+        } else {
+            outputFrame.xres = roi->width;
+            outputFrame.yres = roi->height;
+            outputFrame.line_stride_in_bytes = roi->width * 4;
+        }
     }
     std::unique_ptr<VideoWriter> writer;
     if (options.format == RecordingFormat::UncompressedAvi) {
@@ -1437,10 +1519,14 @@ std::unique_ptr<VideoWriter> CreateWriter(const RecordingOptions& options,
     } else if (options.format == RecordingFormat::LagarithAvi) {
         writer = std::make_unique<AviWriter>(options.path, outputFrame, true, options.codecState);
     } else {
-        writer = std::make_unique<Mp4Writer>(options.path, outputFrame, options.bitrate, options.variableBitrate);
+        writer = std::make_unique<Mp4Writer>(options.path, outputFrame, options.bitrate, options.variableBitrate,
+                                             options.format == RecordingFormat::HevcMp4);
     }
     if (options.monochrome && options.format != RecordingFormat::UncompressedAvi) {
         writer = std::make_unique<GreenToGrayWriter>(std::move(writer));
+    }
+    if (roi) {
+        writer = std::make_unique<CropWriter>(std::move(writer), *roi);
     }
     if (!options.privacyMasks.empty()) {
         writer = std::make_unique<PrivacyMaskWriter>(std::move(writer), options.privacyMasks);
@@ -2154,9 +2240,8 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
         if (GetCapture() == window) ReleaseCapture();
         return 0;
     }
-    if (message == WM_LBUTTONDOWN &&
-        g_drawingPrivacyMask && !g_recording &&
-        g_privacyMasks.size() < kMaxPrivacyMasks) {
+    if (message == WM_LBUTTONDOWN && !g_recording &&
+        (g_drawingRoi || (g_drawingPrivacyMask && g_privacyMasks.size() < kMaxPrivacyMasks))) {
         std::shared_ptr<const PreviewFrame> frame;
         {
             std::lock_guard<std::mutex> lock(session->mutex);
@@ -2170,7 +2255,8 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
             std::chrono::steady_clock::now() - frame->received < std::chrono::seconds(3)
             ? PreviewCoordinates(image, point, false) : std::nullopt;
         if (!coordinates) {
-            SetStatus(L"Wait for a live preview, then drag inside the video to draw a mask.");
+            SetStatus(g_drawingRoi ? L"Wait for a live preview, then drag inside the video to draw the ROI."
+                                   : L"Wait for a live preview, then drag inside the video to draw a mask.");
             return 0;
         }
         g_dragPrivacyStartX = coordinates->first;
@@ -2227,7 +2313,20 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
                     std::max(g_dragPrivacyStartX, coordinates->first),
                     std::max(g_dragPrivacyStartY, coordinates->second)
                 };
-                if ((mask.right - mask.left) * frame->width >= 4 &&
+                if (g_drawingRoi) {
+                    const RegionOfInterest roi{
+                        static_cast<int>(std::lround(mask.left * frame->sourceWidth)) & ~1,
+                        static_cast<int>(std::lround(mask.top * frame->sourceHeight)) & ~1,
+                        static_cast<int>(std::lround((mask.right - mask.left) * frame->sourceWidth)) & ~1,
+                        static_cast<int>(std::lround((mask.bottom - mask.top) * frame->sourceHeight)) & ~1};
+                    if (roi.width >= 16 && roi.height >= 16) {
+                        SetRegionOfInterest(roi);
+                        g_drawingRoi = false;
+                        SetStatus(L"Region of interest set. Only this area will be recorded.");
+                    } else {
+                        SetStatus(L"ROI is too small. Drag a rectangle of at least 16 x 16 pixels.");
+                    }
+                } else if ((mask.right - mask.left) * frame->width >= 4 &&
                     (mask.bottom - mask.top) * frame->height >= 4) {
                     g_privacyMasks.push_back(mask);
                     g_drawingPrivacyMask = g_privacyMasks.size() < kMaxPrivacyMasks;
@@ -2307,6 +2406,25 @@ LRESULT CALLBACK PreviewProcedure(HWND window, UINT message, WPARAM wParam, LPAR
                     RECT number{rectangle.left + 5, rectangle.top + 2, rectangle.right, rectangle.bottom};
                     const std::wstring label = std::to_wstring(i + 1);
                     DrawTextW(dc, label.c_str(), -1, &number, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOCLIP);
+                }
+                if (const auto roi = ActiveRegionOfInterest();
+                    roi && frame->sourceWidth > 0 && frame->sourceHeight > 0) {
+                    const PrivacyMask roiArea{
+                        static_cast<double>(roi->x) / frame->sourceWidth,
+                        static_cast<double>(roi->y) / frame->sourceHeight,
+                        std::min(1.0, static_cast<double>(roi->x + roi->width) / frame->sourceWidth),
+                        std::min(1.0, static_cast<double>(roi->y + roi->height) / frame->sourceHeight)};
+                    const RECT rectangle = PrivacyMaskRect(roiArea, image);
+                    const HPEN pen = CreatePen(PS_SOLID, 2, RGB(102, 187, 106));
+                    const HGDIOBJ oldPen = SelectObject(dc, pen);
+                    const HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                    Rectangle(dc, rectangle.left, rectangle.top, rectangle.right, rectangle.bottom);
+                    SelectObject(dc, oldBrush);
+                    SelectObject(dc, oldPen);
+                    DeleteObject(pen);
+                    SetTextColor(dc, RGB(102, 187, 106));
+                    RECT text{rectangle.left + 4, rectangle.top + 2, rectangle.right, rectangle.bottom};
+                    DrawTextW(dc, L"ROI", -1, &text, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOCLIP);
                 }
                 if (g_dragPrivacyMask) {
                     const RECT rectangle = PrivacyMaskRect(*g_dragPrivacyMask, image);
@@ -2676,6 +2794,55 @@ bool IsAviFormatIndex(LRESULT format) {
     return format == kFormatAvi || format == kFormatLagarith;
 }
 
+bool HevcEncoderAvailable() {
+    MFT_REGISTER_TYPE_INFO output{MFMediaType_Video, MFVideoFormat_HEVC};
+    IMFActivate** encoders = nullptr;
+    UINT32 count = 0;
+    if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ALL, nullptr, &output, &encoders, &count))) {
+        return false;
+    }
+    for (UINT32 i = 0; i < count; ++i) encoders[i]->Release();
+    CoTaskMemFree(encoders);
+    return count > 0;
+}
+
+// Reads the region of interest fields. All empty means the full frame; otherwise all four are required.
+std::optional<RegionOfInterest> ReadRegionOfInterest() {
+    int values[4]{};
+    int filled = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (!g_roiControls[i]) return std::nullopt;
+        const std::wstring text = TrimText(ControlText(g_roiControls[i]));
+        if (text.empty()) continue;
+        if (text.size() > 5 || !std::all_of(text.begin(), text.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; })) {
+            throw std::runtime_error("Enter the region of interest X, Y, width and height in pixels.");
+        }
+        values[i] = std::stoi(text);
+        ++filled;
+    }
+    if (filled == 0) return std::nullopt;
+    if (filled != 4 || values[2] < 16 || values[3] < 16) {
+        throw std::runtime_error("Enter all four region of interest values; width and height must be at least 16 pixels.");
+    }
+    return RegionOfInterest{values[0], values[1], values[2], values[3]};
+}
+
+std::optional<RegionOfInterest> ActiveRegionOfInterest() {
+    if (!g_developerMode) return std::nullopt;
+    try {
+        return ReadRegionOfInterest();
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+void SetRegionOfInterest(const std::optional<RegionOfInterest>& roi) {
+    const int values[4] = {roi ? roi->x : 0, roi ? roi->y : 0, roi ? roi->width : 0, roi ? roi->height : 0};
+    for (int i = 0; i < 4; ++i) {
+        SetWindowTextW(g_roiControls[i], roi ? std::to_wstring(values[i]).c_str() : L"");
+    }
+}
+
 std::optional<UINT32> ParseBitrate(const std::wstring& text) {
     if (text.empty()) return std::nullopt;
     if (text.size() > 4) {
@@ -2882,14 +3049,48 @@ bool BrowseForOutputPath() {
     return true;
 }
 
-std::wstring GenerateRecordingFileName() {
+// Returns the user's part of a file name, without extension, the _ddmmyy_HHMM time stamp
+// and any _N suffix added for an existing file. Empty names fall back to "Rec".
+std::wstring RecordingNamePrefix(std::wstring name) {
+    const auto dot = name.find_last_of(L'.');
+    if (dot != std::wstring::npos) name.resize(dot);
+    const auto digitsBefore = [&](size_t end, size_t count) {
+        if (end < count + 1 || name[end - count - 1] != L'_') return false;
+        for (size_t i = end - count; i < end; ++i) {
+            if (!iswdigit(name[i])) return false;
+        }
+        return true;
+    };
+    const auto stripStamp = [&]() {
+        const size_t n = name.size();
+        if (digitsBefore(n, 4) && digitsBefore(n - 5, 6)) {
+            name.resize(n - 12);
+            return true;
+        }
+        return false;
+    };
+    if (!stripStamp()) {
+        const auto underscore = name.find_last_of(L'_');
+        if (underscore != std::wstring::npos && underscore + 1 < name.size() &&
+            std::all_of(name.begin() + static_cast<std::ptrdiff_t>(underscore) + 1, name.end(),
+                        [](wchar_t c) { return iswdigit(c) != 0; })) {
+            const std::wstring saved = name;
+            name.resize(underscore);
+            if (!stripStamp()) name = saved;
+        }
+    }
+    while (!name.empty() && (name.back() == L'_' || name.back() == L' ')) name.pop_back();
+    return name.empty() ? L"Rec" : name;
+}
+
+std::wstring GenerateRecordingFileName(const std::wstring& prefix = L"Rec") {
     SYSTEMTIME now{};
     GetLocalTime(&now);
-    wchar_t name[32]{};
-    swprintf_s(name, L"Rec_%02u%02u%02u_%02u%02u", static_cast<unsigned>(now.wDay),
+    wchar_t stamp[32]{};
+    swprintf_s(stamp, L"_%02u%02u%02u_%02u%02u", static_cast<unsigned>(now.wDay),
                static_cast<unsigned>(now.wMonth), static_cast<unsigned>(now.wYear % 100),
                static_cast<unsigned>(now.wHour), static_cast<unsigned>(now.wMinute));
-    return name;
+    return prefix + stamp;
 }
 
 std::optional<DWORD> OutputPathAttributes(const std::wstring& path) {
@@ -3015,6 +3216,7 @@ void ApplyUserRecordingSettings() {
 }
 
 void StartRecording() {
+    g_drawingRoi = false;
     if (g_drawingPrivacyMask) {
         g_drawingPrivacyMask = false;
         g_dragPrivacyMask.reset();
@@ -3041,7 +3243,8 @@ void StartRecording() {
     const auto folderEnd = path.find_last_of(L"\\/");
     const std::wstring outputFolder = FolderOfPath(path);
     path = (folderEnd == std::wstring::npos ? std::wstring() : path.substr(0, folderEnd + 1)) +
-        GenerateRecordingFileName();
+        GenerateRecordingFileName(RecordingNamePrefix(
+            folderEnd == std::wstring::npos ? path : path.substr(folderEnd + 1)));
     if (ClassifyDiskSpace(FreeBytesOnVolume(outputFolder)) == DiskSpaceLevel::Critical) {
         MessageBoxW(g_window, L"Not enough free space on the recording drive. Free up space or choose another folder.",
                     L"Not enough disk space", MB_OK | MB_ICONWARNING);
@@ -3070,7 +3273,24 @@ void StartRecording() {
     options.monochrome = SendMessageW(g_colorControl, CB_GETCURSEL, 0, 0) == kColorMonochrome;
     const LRESULT selectedFormat = SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0);
     options.format = selectedFormat == kFormatAvi ? RecordingFormat::UncompressedAvi :
-        (selectedFormat == kFormatLagarith ? RecordingFormat::LagarithAvi : RecordingFormat::H264Mp4);
+        (selectedFormat == kFormatLagarith ? RecordingFormat::LagarithAvi :
+         (selectedFormat == kFormatHevc ? RecordingFormat::HevcMp4 : RecordingFormat::H264Mp4));
+    if (selectedFormat == kFormatHevc && !HevcEncoderAvailable()) {
+        MessageBoxW(g_window, L"No H.265 (HEVC) encoder is installed. Install the HEVC Video Extensions "
+                    L"from the Microsoft Store, or choose another format.",
+                    L"H.265 unavailable", MB_OK | MB_ICONERROR);
+        return;
+    }
+    if (g_developerMode) {
+        try {
+            options.roi = ReadRegionOfInterest();
+        } catch (const std::exception& error) {
+            const std::string message = error.what();
+            MessageBoxW(g_window, std::wstring(message.begin(), message.end()).c_str(),
+                        L"Region of interest", MB_OK | MB_ICONERROR);
+            return;
+        }
+    }
     if (selectedFormat == kFormatLagarith) {
         HIC codec = ICOpen(ICTYPE_VIDEO, kLagarithFourCC, ICMODE_COMPRESS);
         if (!codec) {
@@ -3518,9 +3738,10 @@ std::wstring FormatDuration(double seconds) {
 }
 
 std::wstring FormatName() {
-    static const wchar_t* const names[] = {L"MP4 (H.264)", L"AVI (uncompressed)", L"AVI (compressed Lagarith)"};
+    static const wchar_t* const names[] = {L"MP4 (H.264)", L"AVI (uncompressed)", L"AVI (compressed Lagarith)",
+                                           L"MP4 (H.265)"};
     const LRESULT index = SendMessageW(g_formatControl, CB_GETCURSEL, 0, 0);
-    return index >= 0 && index < 3 ? names[index] : L"-";
+    return index >= 0 && index < 4 ? names[index] : L"-";
 }
 
 std::wstring FrameRateName() {
@@ -4748,6 +4969,7 @@ bool OtherSegmentOpen(int group) {
 // A choice is listed when it is the default, the "Other" button is open, or it is the active choice.
 bool SegmentListed(int group, int index) {
     if (!g_developerMode && index == kOtherSegment) return false;
+    if (!g_developerMode && group == kSegmentFormat && index == kFormatHevc) return false;
     if (index == kOtherSegment) return true;
     if (group == kSegmentFormat) {
         return index == kFormatLagarith || g_otherFormatsOpen ||
@@ -4831,6 +5053,12 @@ bool PageLocked(Page page) {
 }
 
 void CancelMaskDrawing() {
+    if (g_drawingRoi) {
+        g_drawingRoi = false;
+        g_dragPrivacyMask.reset();
+        if (GetCapture() == g_previewControl) ReleaseCapture();
+        InvalidateRect(g_previewControl, nullptr, FALSE);
+    }
     if (!g_drawingPrivacyMask) return;
     g_drawingPrivacyMask = false;
     g_dragPrivacyMask.reset();
@@ -4863,7 +5091,9 @@ void EnableRecordingControls(bool enabled) {
                          g_pathControl, GetDlgItem(g_window, kBrowseControl),
                          GetDlgItem(g_window, kDefaultSettingsControl),
                          GetDlgItem(g_window, kDeveloperModeControl),
-                         GetDlgItem(g_window, kDurationControl)}) {
+                         GetDlgItem(g_window, kDurationControl), g_roiControls[0], g_roiControls[1],
+                         g_roiControls[2], g_roiControls[3], GetDlgItem(g_window, kDrawRoiControl),
+                         GetDlgItem(g_window, kClearRoiControl)}) {
         EnableWindow(control, enabled);
     }
     for (HWND segment : g_segmentControls) EnableWindow(segment, enabled && g_developerMode);
@@ -5079,7 +5309,7 @@ void CreateControls(HWND window) {
     // Hidden selections: the option buttons and the source list read and write these.
     g_sourceControl = CreateStateCombo(window, kSourceControl, CBS_DROPDOWNLIST, {}, -1);
     g_formatControl = CreateStateCombo(window, kFormatControl, CBS_DROPDOWNLIST,
-        {L"MP4 (H.264)", L"AVI (uncompressed)", L"AVI (compressed Lagarith)"}, kDefaultFormat);
+        {L"MP4 (H.264)", L"AVI (uncompressed)", L"AVI (compressed Lagarith)", L"MP4 (H.265)"}, kDefaultFormat);
     g_bitrateControl = CreateStateCombo(window, kBitrateControl, CBS_DROPDOWN | CBS_AUTOHSCROLL,
         {kAutoBitrateLabel, kBitratePresets[0].label, kBitratePresets[1].label, kBitratePresets[2].label,
          kBitratePresets[3].label}, kDefaultBitrate);
@@ -5126,10 +5356,11 @@ void CreateControls(HWND window) {
     CreateUiButton(window, L"Recording folder", kOpenFolderControl, ButtonKind::Normal, kWindowColor);
     CreateSegments(window, kSegmentFormat, {{L"AVI (compressed Lagarith)", kFormatLagarith},
                                             {L"AVI (uncompressed)", kFormatAvi},
-                                            {L"MP4", 0},
+                                            {L"MP4 H.264", 0},
+                                            {L"MP4 H.265", kFormatHevc},
                                             {L"Other formats", kOtherSegment}});
-    CreateSegments(window, kSegmentBitrate, {{L"Auto", 0}, {L"4", 1}, {L"8", 2}, {L"16", 3}, {L"40", 4},
-                                             {L"Custom", kBitratePresetCount}});
+    CreateSegments(window, kSegmentBitrate, {{L"Auto", 0}, {L"4 Mbps", 1}, {L"8 Mbps", 2}, {L"16 Mbps", 3},
+                                             {L"40 Mbps", 4}, {L"Custom", kBitratePresetCount}});
     g_customBitrateControl = CreateUiEdit(window, L"", kCustomBitrateControl, 4);
     g_variableBitrateControl = CreateUiButton(window, L"Variable", kVariableBitrateControl,
                                               ButtonKind::Check, kCardColor);
@@ -5147,6 +5378,12 @@ void CreateControls(HWND window) {
     const HWND developer = CreateUiButton(window, L"Developer mode", kDeveloperModeControl,
                                            ButtonKind::Check, kWindowColor);
     SetWindowLongPtrW(developer, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(CheckProcedure));
+    for (int i = 0; i < 4; ++i) {
+        g_roiControls[i] = CreateUiEdit(window, L"", kRoiXControl + i, 5);
+        SetWindowLongPtrW(g_roiControls[i], GWL_STYLE, GetWindowLongPtrW(g_roiControls[i], GWL_STYLE) | ES_NUMBER);
+    }
+    CreateUiButton(window, L"Draw ROI", kDrawRoiControl, ButtonKind::Normal, kCardColor);
+    CreateUiButton(window, L"Clear ROI", kClearRoiControl, ButtonKind::Normal, kCardColor);
 
     // Preview tools on the Settings page
     g_privacyMaskControl = CreateUiButton(window, L"Draw mask", kPrivacyMaskControl, ButtonKind::Normal, kCardColor);
@@ -5292,7 +5529,7 @@ void LayoutControls(HWND window) {
             layout.fileLabel = {sideRect.left, top + 72, sideRect.right, top + 92};
             const int center = (sideRect.left + sideRect.right) / 2;
             place(g_recordControl, {center - 85, top + 108, center + 85, top + 254});
-            layout.summary = card({sideRect.left, top + 270, sideRect.right, top + 270 + 8 * 22 + 24}, L"");
+            layout.summary = card({sideRect.left, top + 270, sideRect.right, top + 270 + 9 * 22 + 24}, L"");
             button(kOpenFolderControl, {sideRect.left, layout.summary.bottom + 10, sideRect.right,
                                         layout.summary.bottom + 10 + 34});
         }
@@ -5455,8 +5692,9 @@ void LayoutControls(HWND window) {
             key(L"BITRATE", keyLeft, 92);
             int segmentsRight = extraLeft - 10;
             if (g_customBitrate) {
-                field(g_customBitrateControl, {segmentsRight - 74, y, segmentsRight, y + rowHeight});
-                segmentsRight -= 82;
+                field(g_customBitrateControl, {segmentsRight - 110, y, segmentsRight - 40, y + rowHeight});
+                label(L"Mbps", {segmentsRight - 36, y, segmentsRight, y + rowHeight}, g_fonts.note, kMutedColor);
+                segmentsRight -= 118;
             }
             segments(kSegmentBitrate, {valueLeft, y, segmentsRight, y + rowHeight});
             place(g_variableBitrateControl, {extraLeft + 8, y, options.right - 16, y + rowHeight});
@@ -5479,7 +5717,6 @@ void LayoutControls(HWND window) {
         } else {
             segments(kSegmentColor, {colorLeft, y, colorRight, y + rowHeight});
         }
-
         // Output file, above the recording options.
         const int saveHeight = 76;
         const RECT save = card({r0, options.top - gap - saveHeight, r1, options.top - gap}, L"Save to");
@@ -5488,10 +5725,25 @@ void LayoutControls(HWND window) {
         button(kBrowseControl, {pathBox.right + 8, pathBox.top, save.right - 16, pathBox.bottom});
 
         const RECT preview = card({r0, sTop, r1, save.top - gap}, L"Preview");
-        layout.previewFrame = {preview.left + 14, preview.top + 32, preview.right - 14, preview.bottom - 54};
+        const int roiRow = g_developerMode ? 36 : 0;
+        layout.previewFrame = {preview.left + 14, preview.top + 32, preview.right - 14, preview.bottom - 54 - roiRow};
         place(g_previewControl, {layout.previewFrame.left + 1, layout.previewFrame.top + 1,
                                  layout.previewFrame.right - 1, layout.previewFrame.bottom - 1});
-        const int toolsTop = preview.bottom - 44;
+        const int toolsTop = preview.bottom - 44 - roiRow;
+        if (g_developerMode) {
+            // Region of interest, under the mask tools.
+            const int ry = toolsTop + 36;
+            label(L"ROI (px)", {preview.left + 14, ry, preview.left + 80, ry + 28}, g_fonts.note, kMutedColor);
+            static const wchar_t* const names[] = {L"X", L"Y", L"W", L"H"};
+            int x = preview.left + 84;
+            for (int i = 0; i < 4; ++i) {
+                label(names[i], {x, ry, x + 16, ry + 28}, g_fonts.note, kMutedColor);
+                field(g_roiControls[i], {x + 16, ry, x + 82, ry + 28});
+                x += 90;
+            }
+            button(kDrawRoiControl, {x + 4, ry, x + 104, ry + 28});
+            button(kClearRoiControl, {x + 110, ry, x + 210, ry + 28});
+        }
         place(g_privacyMaskControl, {preview.left + 14, toolsTop, preview.left + 164, toolsTop + 32});
         place(g_clearPrivacyMasksControl, {preview.left + 172, toolsTop, preview.left + 292, toolsTop + 32});
         const int zoomRight = preview.right - 14;
@@ -5943,15 +6195,23 @@ void PaintRecordPage(HDC dc) {
         freeSpace += L" \u00B7 " + FormatDuration(static_cast<double>(*g_diskStatus.freeBytes - kDiskStopBytes) /
                                                    *g_diskStatus.bytesPerSecond) + L" left";
     }
+    std::wstring resolution = L"-";
+    if (const auto frame = CurrentPreviewFrame()) {
+        resolution = std::to_wstring(frame->sourceWidth) + L" \u00D7 " + std::to_wstring(frame->sourceHeight);
+    }
+    if (const auto roi = ActiveRegionOfInterest()) {
+        resolution += L" \u2192 ROI " + std::to_wstring(roi->width) + L" \u00D7 " + std::to_wstring(roi->height);
+    }
     RECT rows = g_layout.summary;
     InflateRect(&rows, -14, -12);
-    PaintRows(dc, rows, {{L"Format", FormatName()}, {L"Record FPS", FrameRateName()}, {L"Color", ColorName()},
+    PaintRows(dc, rows, {{L"Format", FormatName()}, {L"Resolution", resolution},
+                         {L"Record FPS", FrameRateName()}, {L"Color", ColorName()},
                          {L"Privacy masks", MaskCountText()},
                          {L"Save to", folder == L"." ? L"Application folder" : folder},
                          {L"Free space", freeSpace},
                          {L"File size", g_recording ? FormatRecordingSize(g_diskStatus.recordingBytes) : L"-"}});
     const uint64_t dropped = g_droppedFrames.load();
-    const RECT dropRow{rows.left, rows.top + 7 * 22, rows.right, rows.top + 8 * 22};
+    const RECT dropRow{rows.left, rows.top + 8 * 22, rows.right, rows.top + 9 * 22};
     DrawTextIn(dc, L"Dropped frames", {dropRow.left, dropRow.top, dropRow.left + 120, dropRow.bottom},
                g_fonts.note, kMutedColor, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     DrawTextIn(dc, std::to_wstring(dropped), {dropRow.left + 120, dropRow.top, dropRow.right, dropRow.bottom},
@@ -6280,6 +6540,10 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
         const HWND control = reinterpret_cast<HWND>(lParam);
         // Owner-drawn buttons report a quick second click as a double-click. Only the zoom
         // and value buttons repeat; every other button acts once.
+        if (code == BN_DOUBLECLICKED && id == kDeveloperModeControl) {
+            if (!g_developerMode && GetKeyState(VK_SHIFT) < 0) SetDeveloperMode(true);
+            return 0;
+        }
         if (code == BN_DOUBLECLICKED && g_buttonStyles.count(control) && !RepeatsOnDoubleClick(id)) {
             return 0;
         }
@@ -6300,6 +6564,9 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             } else if (code == EN_CHANGE && control == g_customBitrateControl && g_customBitrate) {
                 SetWindowTextW(g_bitrateControl, TrimText(ControlText(g_customBitrateControl)).c_str());
             } else if (code == EN_CHANGE && (control == g_customFrameRateControl || control == g_pathControl)) {
+                InvalidateRect(window, nullptr, FALSE);
+            } else if (code == EN_CHANGE && id >= kRoiXControl && id <= kRoiHeightControl) {
+                InvalidateRect(g_previewControl, nullptr, FALSE);
                 InvalidateRect(window, nullptr, FALSE);
             }
             return 0;
@@ -6356,12 +6623,34 @@ LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
             RestoreDefaultSettings();
             return 0;
         case kDeveloperModeControl:
-            SetDeveloperMode(!g_developerMode);
+            // Enabling needs Shift + double-click (handled above); a single click only turns it off.
+            if (g_developerMode) {
+                SetDeveloperMode(false);
+            } else {
+                SendMessageW(GetDlgItem(g_window, kDeveloperModeControl), BM_SETCHECK, BST_UNCHECKED, 0);
+            }
             return 0;
         case kDurationControl:
             ChooseRecordingDuration();
             return 0;
+        case kDrawRoiControl:
+            if (g_drawingRoi) {
+                CancelMaskDrawing();
+                SetStatus(L"ROI drawing canceled.");
+            } else if (g_developerMode && !g_recording) {
+                CancelMaskDrawing();
+                g_drawingRoi = true;
+                SetStatus(L"Drag a rectangle in the preview over the area to record.");
+                InvalidateRect(g_previewControl, nullptr, FALSE);
+            }
+            return 0;
+        case kClearRoiControl:
+            CancelMaskDrawing();
+            SetRegionOfInterest(std::nullopt);
+            SetStatus(L"Region of interest cleared. The full frame will be recorded.");
+            return 0;
         case kPrivacyMaskControl:
+            if (g_drawingRoi) CancelMaskDrawing();
             if (g_drawingPrivacyMask) {
                 CancelMaskDrawing();
                 SetStatus(L"Mask drawing canceled.");
